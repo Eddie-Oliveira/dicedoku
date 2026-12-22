@@ -1,8 +1,11 @@
 extends RefCounted
-## In-memory stand-in for Firebase's REST API (GET/PUT/PATCH/DELETE, orderBy $key + startAt).
+## In-memory stand-in for Firebase's REST API (GET/PUT/PATCH/DELETE, orderBy $key + startAt,
+## create-only writes answering 412 when the slot is taken, and {".sv": "timestamp"}).
 
 var tree := {}
 var calls := 0
+var gets := 0
+var now_ms := 1000000
 
 func _walk(parts: PackedStringArray, create: bool) -> Variant:
 	var node: Variant = tree
@@ -16,8 +19,14 @@ func _walk(parts: PackedStringArray, create: bool) -> Variant:
 		node = node[p]
 	return node
 
-func req(method: int, path: String, body: Variant = null, query: String = "") -> Dictionary:
+func req(method: int, path: String, body: Variant = null, query: String = "", create_only: bool = false) -> Dictionary:
 	calls += 1
+	if method == HTTPClient.METHOD_GET:
+		gets += 1
+	if body is Dictionary and body.get(".sv", "") == "timestamp":
+		body = now_ms
+	if create_only and method == HTTPClient.METHOD_PUT and _walk(path.split("/", false), false) != null:
+		return {"ok": false, "code": 412, "data": null}
 	var parts := path.split("/", false)
 	var leaf := parts[parts.size() - 1]
 	var parent_parts := parts.slice(0, parts.size() - 1)

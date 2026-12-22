@@ -13,6 +13,10 @@ func test_live_room(t) -> void:
 	t.check(w["ok"], "live write (code %d, %s)" % [w["code"], fb.last_error])
 	var r: Dictionary = await fb.req(HTTPClient.METHOD_GET, path + "/cfg")
 	t.check(r["ok"] and r["data"] is Dictionary and int(r["data"]["probe"]) == 1, "live read back")
+	var c1: Dictionary = await fb.req(HTTPClient.METHOD_PUT, path + "/acts/a000000", {"a": "roll", "by": "ci"}, "", true)
+	var c2: Dictionary = await fb.req(HTTPClient.METHOD_PUT, path + "/acts/a000000", {"a": "lock", "by": "ci"}, "", true)
+	var c3: Dictionary = await fb.req(HTTPClient.METHOD_GET, path + "/acts/a000000")
+	t.check(c1["ok"] and not c2["ok"] and c2["code"] == 412 and c3["data"]["a"] == "roll" and fb.etag_ok, "create-only write: second writer refused (codes %d, %d)" % [c1["code"], c2["code"]])
 	await fb.req(HTTPClient.METHOD_DELETE, path)
 	# full online flow on the real database
 	var host := Online.new(fb, "ciA")

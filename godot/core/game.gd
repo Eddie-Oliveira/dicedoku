@@ -25,27 +25,39 @@ func _fx(t: String, data: Dictionary = {}) -> void:
 ## Puzzle settings: givens (-1 = grid default) and quota mode (see Puzzle.generate).
 var givens := -1
 var mode := ""
+## Boards per seat (Blitz plays 3 in a row; dice, gold and items carry over).
+var boards := 1
 
-func _init(n: int, seed_value: int, seats: Array, dice_seed: int = -1, givens_: int = -1, mode_: String = "") -> void:
+func _init(n: int, seed_value: int, seats: Array, dice_seed: int = -1, givens_: int = -1, mode_: String = "", boards_: int = 1) -> void:
 	givens = givens_
 	mode = mode_
+	boards = maxi(1, boards_)
 	size = n
 	game_seed = seed_value
 	br = Puzzle.GRIDS[n]["br"]
 	bc = Puzzle.GRIDS[n]["bc"]
-	var base := Puzzle.generate(n, game_seed, givens, mode)
-	var used := [base["sol"]]
+	var per_seat := []
+	for k in seats.size():
+		per_seat.append([])
+	for b in boards:
+		var bseed := game_seed if b == 0 else game_seed + 1000003 * b
+		var base := Puzzle.generate(n, bseed, givens, mode)
+		var used := [base["sol"]]
+		for k in seats.size():
+			var mine := base
+			if k > 0:
+				# small grids have few fair variations: retry until this seat's board differs from every other seat's
+				for attempt in 24:
+					mine = Puzzle.transform(base["sol"], base["puz"], n, br, bc, DRng.new(bseed * 31 + 7919 * k + 104729 * attempt))
+					if not used.has(mine["sol"]):
+						break
+				used.append(mine["sol"])
+			per_seat[k].append(mine)
 	for k in seats.size():
 		var s: Dictionary = seats[k]
-		var mine := base
-		if k > 0:
-			# small grids have few fair variations: retry until this seat's board differs from every other seat's
-			for attempt in 24:
-				mine = Puzzle.transform(base["sol"], base["puz"], n, br, bc, DRng.new(game_seed * 31 + 7919 * k + 104729 * attempt))
-				if not used.has(mine["sol"]):
-					break
-			used.append(mine["sol"])
+		var mine: Dictionary = per_seat[k][0]
 		var ps := PlayerState.new(s["name"], s["pet"], mine["sol"], mine["puz"], Rules.START_DICE[n])
+		ps.boards = per_seat[k]
 		ps.bot = str(s.get("bot", ""))
 		ps.cls = str(s.get("cls", ""))
 		players.append(ps)
@@ -98,7 +110,7 @@ func current() -> PlayerState:
 	return players[cur]
 
 func offers() -> Array:
-	return Rules.offers(game_seed, current().turn)
+	return Rules.offers(game_seed, current().turn, size)
 
 func count_value(p: PlayerState, v: int) -> int:
 	var c := 0
@@ -322,7 +334,17 @@ func place(i: int, cell: int) -> Dictionary:
 			p.lost = true
 			res["msg"] = Lang.f("Third mistake: {0} is out!", [p.name])
 			_fx("out")
-	if not p.grid.has(0):
+	if not p.grid.has(0) and p.board_ix < p.boards.size() - 1:
+		# Blitz: straight on to the next board, keeping dice, gold and items
+		p.board_ix += 1
+		var nb: Dictionary = p.boards[p.board_ix]
+		p.sol = nb["sol"].duplicate()
+		p.puz = nb["puz"].duplicate()
+		p.grid = nb["puz"].duplicate()
+		p.memo = []
+		res["msg"] = Lang.f("Board {0}/{1}!", [p.board_ix + 1, p.boards.size()])
+		_fx("board", {"n": p.board_ix + 1, "of": p.boards.size()})
+	elif not p.grid.has(0):
 		p.done = true
 		finish_seq += 1
 		p.fin = finish_seq
@@ -496,21 +518,35 @@ func _advance() -> void:
 	over = true
 
 ## Seats ordered for the results screen: finished first (by score, then finish order), then playing, then out.
+## Seats ordered for the results screen: finished first, then playing, then out.
+## Finished seats: lower score, then fewer mistakes, then more gold. Finish order never decides.
 func ranking() -> Array:
 	var idx := DRng.seq(players.size())
 	idx.sort_custom(_rank_less)
 	return idx
 
-func _rank_group(p: PlayerState) -> int:
-	return 0 if p.done else (2 if p.lost else 1)
+## [[seat, place], ...] in ranking order; seats with an equal rank key share the place (1, 1, 3 ...).
+func places() -> Array:
+	var out := []
+	var order := ranking()
+	for n in order.size():
+		var place := n + 1
+		if n > 0 and _rank_key(players[order[n]]) == _rank_key(players[order[n - 1]]):
+			place = out[n - 1][1]
+		out.append([order[n], place])
+	return out
+
+func _rank_key(p: PlayerState) -> Array:
+	var group := 0 if p.done else (2 if p.lost else 1)
+	if p.done:
+		return [group, p.score(), p.mis, -p.gold]
+	var progress := p.board_ix * 1000 + Puzzle.filled(p.grid)
+	return [group, -progress, p.mis, -p.gold]
 
 func _rank_less(a: int, b: int) -> bool:
-	var pa: PlayerState = players[a]
-	var pb: PlayerState = players[b]
-	if _rank_group(pa) != _rank_group(pb):
-		return _rank_group(pa) < _rank_group(pb)
-	if pa.done:
-		if pa.score() != pb.score():
-			return pa.score() < pb.score()
-		return pa.fin < pb.fin
-	return Puzzle.filled(pa.grid) > Puzzle.filled(pb.grid)
+	var ka := _rank_key(players[a])
+	var kb := _rank_key(players[b])
+	for k in ka.size():
+		if ka[k] != kb[k]:
+			return ka[k] < kb[k]
+	return a < b

@@ -3,3 +3,5 @@ godot/.godot/
 .DS_Store
 shots/
 build/
+*.import
+*.uid

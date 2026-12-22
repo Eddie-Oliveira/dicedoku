@@ -1,0 +1,33 @@
+{
+  "rules": {
+    "rooms": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('cfg/host').val() === auth.uid) || (data.child('cfg/host').val() === auth.uid && !newData.exists()) || (!newData.exists() && data.child('seats').exists() && now - data.child('cfg/created').val() * 1000 > 21600000))",
+        "cfg": {
+          ".write": "auth != null && !data.exists() && newData.child('host').val() === auth.uid"
+        },
+        "started": {
+          ".write": "auth != null && root.child('rooms/' + $code + '/cfg/host').val() === auth.uid"
+        },
+        "seats": {
+          "$seat": {
+            ".write": "auth != null && root.child('rooms/' + $code + '/started').val() !== true && ((!data.exists() && newData.child('uid').val() === auth.uid && newData.child('bot').val() === '') || root.child('rooms/' + $code + '/cfg/host').val() === auth.uid)"
+          }
+        },
+        "acts": {
+          "$act": {
+            ".write": "auth != null && !data.exists() && root.child('rooms/' + $code + '/started').val() === true && newData.child('by').val() === auth.uid",
+            ".validate": "newData.hasChildren(['a', 'by']) && newData.child('a').isString()"
+          }
+        },
+        "seen": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid",
+            ".validate": "newData.isNumber() && newData.val() <= now"
+          }
+        }
+      }
+    }
+  }
+}

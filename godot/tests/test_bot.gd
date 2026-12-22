@@ -70,3 +70,26 @@ func test_replay_is_identical(t) -> void:
 			var a: PlayerState = g.players[k]
 			var b: PlayerState = r.players[k]
 			t.check(a.grid == b.grid and a.gold == b.gold and a.mis == b.mis and a.turn == b.turn and a.df == b.df, "%dx%d seat %d identical after replay" % [n, n, k])
+
+func solo_turns(level: String, games: int) -> Array:
+	var total := 0.0
+	var outs := 0
+	var mis := 0
+	for s in games:
+		Bot.rng.seed = s
+		var g := Game.new(9, 7000 + s, bot_seats([level]), s, 36, "even")
+		run_bot_match(g)
+		total += g.players[0].turn
+		outs += 1 if g.players[0].lost else 0
+		mis += g.players[0].mis
+	return [total / games, outs, float(mis) / games]
+
+func test_bot_levels_are_distinct(t) -> void:
+	var e := solo_turns("easy", 16)
+	var n := solo_turns("normal", 16)
+	var h := solo_turns("hard", 16)
+	print("  bot levels (solo 9x9 Adventurer): easy %.1f turns (%.2f mistakes, %d out), normal %.1f, hard %.1f" % [e[0], e[2], e[1], n[0], h[0]])
+	t.check(e[0] >= n[0] + 1.5, "easy is at least 1.5 turns slower than normal")
+	t.check(h[0] <= n[0] - 1.0, "hard is at least 1 turn faster than normal")
+	t.check(e[1] <= 2, "easy is knocked out in at most ~15% of games")
+	t.check(e[2] > 0.0, "easy makes a mistake now and then")

@@ -30,6 +30,9 @@ var ward := 0
 var shk := 0
 var fxd := false
 var pending: Array = []
+## Multi-board matches (Blitz): every board this seat plays ({"sol", "puz"}) and the one in play.
+var boards: Array = []
+var board_ix := 0
 ## "" for a human seat, else the bot level: easy, normal or hard.
 var bot := ""
 ## Turns in a row without a placement (normal bots start guessing at 3).

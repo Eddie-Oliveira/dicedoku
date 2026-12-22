@@ -61,12 +61,15 @@ func test_online_room(t) -> void:
 	await drive([host, guest], t)
 	t.check(host.game.over, "online match finishes")
 	same(t, host.game, guest.game, "host vs guest")
-	# a third device rejoining as Bob after a reload replays the whole log
-	var again := Online.new(fake, "uB-reload")
+	# Bob's device reloading (same saved device id) replays the whole log
+	var again := Online.new(fake, "uB")
 	err = await again.join(host.code, "Bob", "dog")
-	t.check(err == "" and again.my_seat == 1, "reload rejoins Bob's seat by name")
+	t.check(err == "" and again.my_seat == 1, "reload rejoins Bob's seat by device id")
 	await again.poll()
 	same(t, host.game, again.game, "host vs rejoined device")
+	var thief := Online.new(fake, "uZ")
+	err = await thief.join(host.code, "Bob", "dog")
+	t.check(err != "" and thief.my_seat == -1, "another device cannot take Bob's seat by typing his name")
 
 func test_idle_seat_to_bot(t) -> void:
 	var fake = Fake.new()
@@ -119,3 +122,121 @@ func test_online_difficulty(t) -> void:
 	t.check(Puzzle.filled(a.puz) == Puzzle.filled(b.puz) and Puzzle.filled(a.puz) <= 34, "both seats get the chosen difficulty (%d)" % Puzzle.filled(a.puz))
 	t.check(Puzzle.digit_counts(a.puz, 9)[9] == Puzzle.digit_counts(b.puz, 9)[9], "same number of given 9s for both seats")
 	t.check(host.game.players[1].puz == guest.game.players[1].puz, "devices agree")
+
+
+func two_player_room(fake) -> Array:
+	var host := Online.new(fake, "uA")
+	var guest := Online.new(fake, "uB")
+	await host.create(4, "Ana", "cat")
+	await guest.join(host.code, "Bob", "dog")
+	await host.start()
+	await sync([host, guest])
+	return [host, guest]
+
+func test_forged_actions_ignored(t) -> void:
+	var fake = Fake.new()
+	var devs: Array = await two_player_room(fake)
+	var host: Online = devs[0]
+	var guest: Online = devs[1]
+	# Bob writes an action for Ana's turn straight into the log, and one pretending to be Ana
+	await fake.req(HTTPClient.METHOD_PUT, "rooms/%s/acts/%s" % [host.code, Online.act_key(0)], {"a": "roll", "by": "uB"})
+	await fake.req(HTTPClient.METHOD_PUT, "rooms/%s/acts/%s" % [host.code, Online.act_key(1)], {"a": "roll"})
+	await sync([host, guest])
+	t.check(host.ignored == 2 and guest.ignored == 2 and host.game.current().dv.is_empty(), "off-turn and unsigned actions are skipped on every device")
+	t.check(host.applied == 2 and guest.applied == 2, "both devices stay in step")
+	host.act({"a": "roll"})
+	await sync([host, guest])
+	t.check(guest.game.current().dv == host.game.current().dv and not host.game.current().dv.is_empty(), "the real action still works")
+	t.check(fake.tree["rooms"][host.code]["acts"][Online.act_key(2)]["by"] == "uA", "actions are signed with the sender's id")
+
+func test_write_conflict_resyncs(t) -> void:
+	var fake = Fake.new()
+	var devs: Array = await two_player_room(fake)
+	var host: Online = devs[0]
+	var guest: Online = devs[1]
+	host.act({"a": "roll"})
+	await sync([host, guest])
+	# a stale copy of the host (e.g. a second tab) writes into a slot that is already taken
+	var stale := Online.new(fake, "uA")
+	await stale.join(host.code, "Ana", "cat")
+	stale.applied = 0
+	stale.game = Game.new(4, int(stale.room["cfg"]["seed"]), [{"name": "Ana", "pet": "cat", "cls": "", "bot": ""}, {"name": "Bob", "pet": "dog", "cls": "", "bot": ""}], int(stale.room["cfg"]["dice_seed"]))
+	stale.act({"a": "roll"})
+	for k in 5:
+		await Engine.get_main_loop().process_frame
+	t.check(stale.resyncs == 1 and stale.applied == host.applied, "slot taken: the device rebuilds from the room log")
+	same(t, host.game, stale.game, "after resync")
+
+func test_adaptive_polling(t) -> void:
+	var fake = Fake.new()
+	var host := Online.new(fake, "uA")
+	await host.create(4, "Ana", "cat")
+	t.check(host.interval() == Online.POLL_LOBBY, "lobby polls slowly")
+	var guest := Online.new(fake, "uB")
+	await guest.join(host.code, "Bob", "dog")
+	await host.start()
+	await sync([host, guest])
+	t.check(host.interval() == Online.POLL_OWN and guest.interval() == Online.POLL_RIVAL, "own turn slow, rival's turn fast")
+	guest.last_change -= 31000
+	t.check(guest.interval() == Online.POLL_RIVAL_QUIET, "slower when the rival is thinking a long time")
+	guest.background = true
+	t.check(guest.interval() == Online.POLL_BACKGROUND, "much slower in the background")
+	guest.background = false
+	# an hour of Bob waiting with a quiet rival: count requests
+	fake.gets = 0
+	guest.last_change = Time.get_ticks_msec() - 31000
+	for k in 3600:
+		guest.tick(1.0)
+		await Engine.get_main_loop().process_frame
+	t.check(fake.gets < 1700, "under 1700 reads per hour while waiting (was 3000): %d" % fake.gets)
+	host.game.over = true
+	t.check(host.interval() == 0.0, "polling stops when the game is over")
+
+func test_room_deleted_after_game(t) -> void:
+	var fake = Fake.new()
+	var devs: Array = await two_player_room(fake)
+	var host: Online = devs[0]
+	var guest: Online = devs[1]
+	await drive([host, guest], t)
+	t.check(host.game.over and fake.tree["rooms"].has(host.code), "room kept right after the end so everyone sees it")
+	for k in 25:
+		host.tick(1.0)
+	await Engine.get_main_loop().process_frame
+	t.check(not fake.tree["rooms"].has(host.code), "host deletes the room after the game")
+	# leftovers from earlier sessions are cleaned up when the host opens a new room
+	fake.tree["rooms"]["OLDXX"] = {"cfg": {"host": "uA"}}
+	var cf := ConfigFile.new()
+	cf.load(Online.ROOMS_PATH)
+	cf.set_value("rooms", "OLDXX", int(Time.get_unix_time_from_system()) - 7 * 3600)
+	cf.save(Online.ROOMS_PATH)
+	var h2 := Online.new(fake, "uA")
+	await h2.create(4, "Ana", "cat")
+	t.check(not fake.tree["rooms"].has("OLDXX") and fake.tree["rooms"].has(h2.code), "old rooms of this device removed")
+	await h2.delete_room()
+
+func test_bot_runner_handover(t) -> void:
+	var fake = Fake.new()
+	var host := Online.new(fake, "uA")
+	var guest := Online.new(fake, "uB")
+	await host.create(4, "Ana", "cat")
+	await guest.join(host.code, "Bob", "dog")
+	await host.add_bot("normal")
+	await host.start()
+	await sync([host, guest])
+	await host.heartbeat()
+	await guest.heartbeat()
+	t.check(host.bot_runner() and not guest.bot_runner(), "host runs the bots")
+	# the host's tab closes: its heartbeats stop
+	fake.now_ms += Online.HOST_GONE_MS + 5000
+	await guest.heartbeat()
+	t.check(guest.bot_runner(), "the next human takes over the bots")
+	host.act({"a": "roll"})
+	host.act({"a": "end"})
+	await sync([guest])
+	guest.act({"a": "roll"})
+	guest.act({"a": "end"})
+	await sync([guest])
+	t.check(guest.game.current().bot != "" and guest.my_turn(), "bot seat's turn runs on Bob's device")
+	var res: Dictionary = guest.act(Bot.next_action(guest.game))
+	await sync([guest])
+	t.check(res["ok"] and guest.ignored == 0, "bot actions sent by Bob are accepted")

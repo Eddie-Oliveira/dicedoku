@@ -63,6 +63,7 @@ func test_lobby(t) -> void:
 	ui.lobby["count"] = 2
 	ui.lobby["pets"] = [1, 1, 2, 3]
 	ui.lobby["classes"] = [5, 0, 1, 2]
+	ui.clear_save()
 	ui.start_from_lobby()
 	t.check(ui.screen == "pass" and ui.game.players.size() == 2, "game starts with pass screen")
 	t.check(ui.game.players[0].pet == "dog" and ui.game.players[0].cls == "ranger" and ui.game.players[1].pet == "dog", "race and class from the lobby (same race allowed)")
@@ -133,6 +134,7 @@ func test_human_with_bots(t) -> void:
 	ui.lobby["count"] = 3
 	ui.lobby["mode"] = 0
 	ui.lobby["types"] = [0, 2, 3, 0]
+	ui.clear_save()
 	ui.start_from_lobby()
 	t.check(ui.screen == "game", "one human: no pass screen")
 	t.check(ui.game.players[1].bot == "normal" and ui.game.players[2].bot == "hard", "bot levels from lobby")
@@ -162,6 +164,7 @@ func test_modes_drawer_tuner(t) -> void:
 	t.check(ui.MODES.size() == 5 and ui.MODES[0]["size"] == 4, "blitz + four 9x9 levels, no 6x6")
 	ui.lobby["count"] = 1
 	ui.lobby["mode"] = 4
+	ui.clear_save()
 	ui.start_from_lobby()
 	t.check(ui.game.size == 9 and Puzzle.filled(ui.game.players[0].puz) <= 30, "Legend starts with about 28 numbers (%d)" % Puzzle.filled(ui.game.players[0].puz))
 	t.check(ui.screen == "game" and ui.tabbar.visible and not ui.drawer.visible, "tabs shown, drawer closed")
@@ -176,11 +179,11 @@ func test_modes_drawer_tuner(t) -> void:
 	ui.toggle_drawer("party")
 	t.check(not ui.drawer.visible, "tap again closes")
 	ui.show_tuner()
-	t.check(ui.screen == "tuner" and ui._tune_previews.size() == 4, "tuner shows all four dice")
-	ui._on_tune(-9.0, 6, 1, Label.new())
-	t.check(ui.tune_for(6)[1] == -9 and "d6=1,-9,39" in ui.tune_code(), "slider changes the d6 code")
-	ui._on_tune_reset()
-	t.check(ui.tune_for(6) == [1, 0, 39] and ui.tune_code() == "d4=0,6,40;d6=1,0,39;d8=0,0,40;d10=0,-3,40", "reset to Eddie's tuned defaults")
+	t.check(ui.screen == "tuner" and ui.tuner.previews.size() == 4, "tuner shows all four dice")
+	ui.tuner.on_tune(-9.0, 6, 1, Label.new())
+	t.check(Kit.tune_for(6)[1] == -9 and "d6=1,-9,39" in Kit.tune_code(), "slider changes the d6 code")
+	ui.tuner.on_reset()
+	t.check(Kit.tune_for(6) == [1, 0, 39] and Kit.tune_code() == "d4=0,6,40;d6=1,0,39;d8=0,0,40;d10=0,-3,40", "reset to Eddie's tuned defaults")
 	ui.show_lobby()
 	t.check(ui.find_child("tab_shop", true, false) == null and ui.find_child("tab_howto", true, false) != null, "lobby shows only the How to play tab")
 	ui.queue_free()
@@ -211,6 +214,7 @@ func test_bots_random_heroes(t) -> void:
 		ui.lobby["types"] = [0, 1, 2, 3]
 		ui.lobby["pets"] = [0, 0, 0, 0]
 		ui.lobby["classes"] = [0, 0, 0, 0]
+		ui.clear_save()
 		ui.start_from_lobby()
 		var combos := {}
 		for p in ui.game.players:

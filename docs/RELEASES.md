@@ -1,5 +1,18 @@
 # Dicedoku — Release notes
 
+## v0.13-dev (in testing, not released yet)
+Try it at https://eddie-oliveira.github.io/dicedoku/dev/
+- Six languages: English, Português (Brasil), Español, Français, Italiano and 简体中文.
+- Guided tutorial with Rook, offered the first time you open the game. Short tips for new shop items.
+- Fairer ties: score, then fewer mistakes, then more gold, else you share the place. Finishing first no longer matters.
+- Rematch button (one device): the next player starts.
+- Blitz is now 3 small boards in a row. Its shop sells no whetstones or big dice, and special dice are d4s.
+- Easy, normal and hard bots now play clearly differently.
+- Continue game: a game on one device is saved as you play.
+- Settings: language, text size, sound and music volume, reduce motion.
+- Tavern music. Badges and dots show held dice, picked dice and allowed tiles, not just colour.
+- Online: you rejoin from the same device (no longer by name), moves from the wrong player are ignored, another player takes over the bots if the host leaves, and finished rooms are cleaned up.
+
 ## v0.11 (current stable, released 2026-10-30)
 Play at https://eddie-oliveira.github.io/dicedoku/
 - Modes: Blitz 4x4, or 9x9 at four levels: Cozy (42 numbers shown, extra 9s for beginners), Adventurer (36), Hero (32), Legend (28). 6x6 removed.

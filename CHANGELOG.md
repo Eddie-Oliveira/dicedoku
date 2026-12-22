@@ -25,6 +25,106 @@ Rules
 
 ---
 
+### [2026-12-22] v0.13-dev · Fixes from the docs review
+areas: CODE | DOCS
+agent: lead (code role)
+Closes: Docs refresh for v0.13 (CODE part a-e)
+- (a) Removed the hard bot's Extra-roll purchase: it could never run (the bot shops after locking). Its targets are met without it (hard 9.7 turns vs normal 10.9).
+- (b, c) The tutorial no longer touches a saved game; starting a new game over a saved one first shows "You have a saved game. Tap Start again to replace it." (second tap within 6 s replaces it). Translated in all 5 languages.
+- (d) With sign-in on, the device signs in before creating or joining a room and uses its Firebase id. (e) A create-only write switches to plain writes only when a plain read of the same path works (header blocked), not when the network is down.
+- Differences from v0.13.md kept on purpose (measured): easy bot with the spec's 2 holds/2 rolls took 20.5 turns, so it holds 4, rolls 3 and guesses 25% (15.1 turns, 0.44 mistakes, 0 out); text sizes x1.15/x1.3 with minimum 17 px keep every language inside 720 px; default volumes 80%/50% (music is background). Only the bot runner hands idle seats to bots, and any seated human may send bot moves so a handover never stalls.
+- Files: godot/core/bot.gd, godot/ui/main.gd, godot/net/firebase.gd, godot/i18n/*.json, godot/tests/{test_v013,test_ui}.gd, docs/design/GDD.md, docs/tech/ARCHITECTURE.md, docs/i18n-review/*.csv
+- Tests: 69 tests, 0 failures (new: tutorial keeps the save, two-tap replace)
+- Needs: DESIGN (Eddie): confirm the kept differences above or ask for the spec values.
+
+### [2026-12-22] v0.13-dev · Docs refresh for v0.13
+areas: DOCS
+agent: docs
+Closes: Fair ties, rematch, Blitz 3 boards, 4x4 shop, distinct bots, save and continue (DOCS part); Online: signed actions, create-only writes, adaptive polling, cleanup, bot handover (DOCS part); Godot 4.8, CI actions, docs check, release hygiene (DOCS part); Translations for v0.13 and native review sheets (DOCS part)
+- GDD rewritten to the rules in the code as of v0.13-dev; ARCHITECTURE updated (UI components, saved files, online flow, rules publishing order, CI, translation tools).
+- RELEASES: player-facing v0.13-dev entry, including the languages and tutorial that are not on stable yet. TRANSLATIONS.md checked, no change.
+- Where code and CHANGELOG/spec differ, the docs follow the code (see Needs).
+- Files: docs/design/GDD.md, docs/tech/ARCHITECTURE.md, docs/RELEASES.md, CHANGELOG.md
+- Tests: n/a
+- Needs: CODE: (a) hard bot never buys Extra roll, although the CHANGELOG says it does (bot.gd shop_action runs only after lock, the buy requires not locked); (b) finishing or skipping the tutorial deletes the saved game (_on_tut_finish calls clear_save); (c) no "Start a new game? Your saved game will be lost" question (spec section 7); (d) before publishing database rules: Online.uid is copied before the first sign-in, and the live Firebase test uses no sign-in; (e) three failed network attempts on a create-only write switch to plain writes for the session (firebase.gd).
+  DESIGN/CODE: the code differs from v0.13.md in: text sizes x1.15/x1.3 (spec x1.2/x1.4) and minimum 17 px (spec 20); default volumes 80%/50% (spec 100/70); easy bot holds up to 4 dice, rolls 3 times and guesses 25% (spec 2, 2, 15%/1%); hard bot does not hold wilds first or favour Golden/Loaded; only the bot runner can hand an idle seat to a bot (spec: any seated human); any seated human's bot moves are accepted (spec: bot runner only); unfinished players are also split by mistakes and gold.
+
+### [2026-12-22] v0.13-dev · Design spec: fair ties, Blitz boards, bot levels, first run
+areas: DESIGN
+agent: design
+- Spec for Eddie's approved 10-point round: ties broken by score, then fewer mistakes, then more gold, else a shared place (finish order dropped); rematch rotates the first seat; Blitz = 3 boards in a row; 4x4 shop without whetstones and d6/d8/d10 dice (special dice become d4s), 9x9 shop unchanged; bot-level strategies and test targets; first-run tutorial prompt, shop tips, settings; accessibility badges and text sizes; save and continue; online fairness rules.
+- Model (3000 games): Blitz 3 boards about 8.5 turns, about 33 gold; buying dice saves about 1.1 turns (13%), so the shop matters. Easy 14.4 turns, 1.5 mistakes, 9% out. Hard is only 0.05 turns faster than normal with the same dice and gold.
+- Files: docs/design/v0.13.md
+- Tests: Python dice-economy model (normal 9.3 turns vs 9.8 measured; Blitz 1 board 2.6 vs 3.1 measured)
+- Needs: DESIGN: Eddie answers Q1-Q5 (hard bot head start, easy whetstone reading, Blitz board change mid-turn, trophy when nobody finished, online rematch). CODE: implement sections 1-8 with the listed tests and bot targets. ASSETS: held-die and check badges, allowed-tile dot, settings screen icons.
+
+### [2026-12-22] v0.13-dev · Accessibility markers, UI icons and tavern music
+areas: ASSETS
+agent: assets
+Closes: Design spec: fair ties, Blitz boards, bot levels, first run (ASSETS part)
+- Markers so nothing depends on colour alone: icons/held.svg (gold padlock badge), icons/selected.svg (green tick badge), board/legal_dot.svg (torch dot drawn on allowed tiles). Checked at 24 px on every gem and tile and in a colour-blind simulation.
+- UI icons in the tavern style: icons/settings.svg, music.svg, continue.svg, trophy.svg, tip.svg.
+- Music: music/tavern_loop.ogg, an original 60 s seamless tavern loop (D major, 96 BPM, lute, harp, pad, bass, frame drum), generated by tools/make_music.py (numpy + ffmpeg), peak -6 dBFS; loops in game.
+- Files: godot/assets/icons/{held,selected,settings,music,continue,trophy,tip}.svg, godot/assets/board/legal_dot.svg, godot/assets/music/tavern_loop.ogg, tools/make_music.py, docs/assets/{ASSETS,STYLE}.md
+- Tests: SVG render + XML checks; loop seam check; used by the v0.13 UI tests
+- Needs: DESIGN: Eddie approves the music.
+
+### [2026-12-22] v0.13-dev · Fair ties, rematch, Blitz 3 boards, 4x4 shop, distinct bots, save and continue
+areas: CODE | DESIGN
+agent: lead (code role)
+Closes: Design spec: fair ties, Blitz boards, bot levels, first run (CODE part, sections 1-3 and 6)
+- Ranking: score, then fewer mistakes, then more gold; still equal = shared place (1, 1, 3). Finish order no longer decides anything (it gave seat 1 a 28-12 edge in 40 tests). `Game.places()`; results show a trophy for every winner and the tie rule. Rematch button (local games): same settings, next player starts.
+- Blitz 4x4 = 3 boards in a row: each seat gets its own layout of 3 different puzzles; dice, gold and items carry over; "Board 2/3!" effect. 4x4 shop: no whetstones, no d6/d8/d10, special dice are d4s (`Rules.offers(seed, turn, size)`; 9x9 offers unchanged).
+- Bots: easy 15.1 turns (0.44 mistakes, 0 out), normal 10.9, hard 9.7 (solo 9x9 Adventurer, 16 games each). Hard holds the scarcest numbers first and curses the leader; normal holds 4 dice and stops at 5 dice; easy guesses a quarter of the time and only sharpens dice it truly needs. Meets the spec targets without a head start (design Q1), and uses the spec's reading of Q2.
+- Save and continue: every local game is saved after each action (settings + action log, user://save_game.json) and rebuilt by replay; "Continue game" on the home screen; save removed at the end; the tutorial is never saved.
+- Files: godot/core/{game,player_state,rules,bot}.gd, godot/net/online.gd, godot/ui/main.gd, godot/tests/{test_bot,test_v013}.gd
+- Tests: local Godot 4.8, 69 tests, 0 failures (new: shared places, finish order ignored, Blitz boards carry-over, 4x4 shop, save/replay equality, tutorial not saved, rematch rotation, distinct bot levels)
+- Needs: DOCS: GDD rules (ties, Blitz, 4x4 shop, bots).
+
+### [2026-12-22] v0.13-dev · Online: signed actions, create-only writes, adaptive polling, cleanup, bot handover
+areas: CODE | DOCS
+agent: lead (code role)
+- Each device keeps a saved device id (user://device.cfg); rejoining a started game works only from that device, no longer by typing a name. Optional anonymous Firebase sign-in (net/auth.gd) switches on when the Web API key is pasted into `Auth.API_KEY`; requests then carry an ID token.
+- Every action carries "by" (sender id); all devices skip actions not sent by the seat whose turn it is (bot seats: any player in the room), so a cheater cannot change other screens. Actions are written create-only (ETag if-match: null_etag; 412 = slot taken) and the losing device rebuilds from the room log; browsers that block the header fall back to plain writes.
+- Polling adapts: 1.2 s while a rival plays, 3 s after 30 s quiet, 6 s on your own turn, 2.5 s in the lobby, 15 s in the background, none after the game. A waiting hour costs about 1,450 reads instead of 3,000.
+- Rooms are deleted by the host 20 s after the game ends (and on leaving); a new room also deletes this device's rooms older than 6 h. Presence heartbeat (seen/<id>) every 15 s: if the host is gone 45 s, the next human runs the bots and may hand idle seats to bots.
+- Database rules for when sign-in is on: docs/tech/firebase-rules.json (own seat only, actions only as yourself, no overwrites, host-only start/delete, stale rooms deletable).
+- Files: godot/net/{auth,firebase,online}.gd, godot/ui/main.gd, godot/tests/{fake_backend,test_online,test_firebase_live}.gd, docs/tech/firebase-rules.json
+- Tests: 69 tests, 0 failures (new: forged/unsigned actions skipped on every device, write conflict resync, adaptive polling and read count, room deletion and old-room cleanup, bot handover); live Firebase create-only check runs in CI.
+- Needs: DESIGN (Eddie): enable Anonymous sign-in in Firebase and send the Web API key; publish the rules only after a build with sign-in is on the stable link. CODE: server-side validation (Cloud Functions) before money or rankings.
+
+### [2026-12-22] v0.13-dev · UI split into components, board redrawn in place, settings, accessibility, first run
+areas: CODE | ASSETS
+agent: lead (code role)
+Closes: Accessibility markers, UI icons and tavern music (CODE part)
+- main.gd (1,792 lines) split: ui/kit.gd (palette, theme, widgets, dice tuning), ui/prefs.gd (settings), ui/fx.gd (animations, sound, music), ui/board_view.gd, ui/settings_view.gd, ui/tuner_view.gd, ui/online_view.gd; main.gd keeps flow, lobby, game, tutorial and input (1,339 lines).
+- The board is built once per seat and board and only restyled after each action (no new nodes); redraw 8.2 ms per action (was 10.4).
+- Settings (lobby tab and in-game button): language, text size (Normal/Large/Extra large; minimum font size 17), sound volume, music volume, reduce motion (no flying, shaking or flashing). Music loops. Buttons and action rows wrap instead of widening the screen.
+- Held/picked dice get a badge and a caption word, allowed tiles get a dot: no colour-only information. First launch asks once whether to play the tutorial; each shop item shows a tip the first time it appears.
+- Files: godot/ui/*.gd, godot/tests/{test_ui,test_v013}.gd, tools/extract_strings.py, godot/i18n/source_en.json
+- Tests: 69 tests, 0 failures (new: settings saved, music loops, first-run once, tips once, badges and dots, board reused, all 6 languages at 720 px in normal and extra-large text)
+- Needs: none
+
+### [2026-12-22] v0.13-dev · Godot 4.8, CI actions, docs check, release hygiene
+areas: CODE | DOCS
+agent: lead (code role)
+- Godot 4.5 -> 4.8 (CI and project features); full suite passes on 4.8 locally. CI actions updated off Node 20: checkout@v7, cache@v6, upload-pages-artifact@v5, deploy-pages@v5.
+- CI fails if docs/design/GDD.md or docs/RELEASES.md do not mention the game version (config/version, now 0.13).
+- The old v0.8.1 prototype artifact now shows a banner linking to the current game.
+- .import and .uid files are ignored (Godot regenerates them).
+- Files: .github/workflows/{tests,balance,fonts}.yml, godot/project.godot, .gitignore
+- Tests: local 4.8 run, 69 tests, 0 failures; CI run after push
+- Needs: DESIGN (Eddie): release tags and deleting the branches wip/pastel-art and ci-shots need the GitHub website (this session cannot push tags or delete branches).
+
+### [2026-12-22] v0.13-dev · Translations for v0.13 and native review sheets
+areas: CODE | DOCS
+agent: translation
+- 34 new texts (settings, text sizes, Blitz boards, continue, rematch, shared victory, tie rule, first-run offer, shop tips, held/picked captions, 4x4 dice names) translated into pt-BR, es, fr, it and zh-CN with the existing terms.
+- Review sheets for native speakers: docs/i18n-review/<lang>.csv (every text with where it is used, reviewer_ok / reviewer_fix columns, notes on long or uncertain lines) and a plain-language README; tools/import_review.py brings fixes back (checks placeholders and edge spaces); tools/make_review_sheets.py rebuilds the sheets.
+- Files: godot/i18n/{pt_BR,es,fr,it,zh_CN}.json, docs/i18n-review/*, tools/{import_review,make_review_sheets}.py, docs/tech/TRANSLATIONS.md
+- Tests: completeness/placeholder checks; full suite 69 tests, 0 failures
+- Needs: DESIGN (Eddie): send the sheets to native speakers (pt-BR: Eddie).
+
 ### [2026-10-29] v0.10-dev · GDD, ARCHITECTURE and RELEASES
 areas: DOCS
 agent: docs

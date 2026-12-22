@@ -1,24 +1,27 @@
 extends Control
-## Dicedoku v0.9 interface: lobby, pass-the-device, game, results. Built in code; plain look until the art pass.
-## Every action calls the Game rules engine and rebuilds the current screen.
+## Dicedoku interface: lobby, pass-the-device, game, results, tutorial. Built in code.
+## Every action calls the Game rules engine and redraws the screen; the board is restyled in place.
+## Components: Kit (look and widgets), Prefs (settings), Fx (animation, sound, music), BoardView,
+## SettingsView, TunerView and OnlineView (online room screens).
 
-const C_PARCH := Color("#F1E3C6")
-const C_PARCH_DARK := Color("#E2CFA5")
-const C_INK := Color("#3B2A1A")
-const C_WOOD := Color("#6B4426")
-const C_STONE := Color("#8A8580")
-const C_TORCH := Color("#FFB347")
-const C_GLOW := Color("#B86E00")
-const C_CURSE := Color("#8E44AD")
-const C_GOLD := Color("#E2B33C")
-const C_RED := Color("#B5442C")
-const C_OK := Color("#4E8A3E")
-const DIE_COLORS := {4: Color("#2A9D8F"), 6: Color("#C0392B"), 8: Color("#2E5EAA"), 10: Color("#7D3C98")}
-const KIND_TAGS := {"mirror": " Mirror", "safe": " Safe", "golden": " Gold", "loaded": " Loaded"}
+const C_PARCH := Kit.C_PARCH
+const C_PARCH_DARK := Kit.C_PARCH_DARK
+const C_INK := Kit.C_INK
+const C_WOOD := Kit.C_WOOD
+const C_STONE := Kit.C_STONE
+const C_MUTED := Kit.C_MUTED
+const C_TORCH := Kit.C_TORCH
+const C_GLOW := Kit.C_GLOW
+const C_CURSE := Kit.C_CURSE
+const C_GOLD := Kit.C_GOLD
+const C_RED := Kit.C_RED
+const C_OK := Kit.C_OK
+const DIE_COLORS := Kit.DIE_COLORS
+const KIND_TAGS := Kit.KIND_TAGS
 const SIZES := [4, 9]
 ## Lobby modes: Blitz 4x4, or 9x9 with how many numbers start on the board (quota spreads them evenly over the digits).
 const MODES := [
-	{"name": "Blitz 4x4", "size": 4, "givens": -1, "q": ""},
+	{"name": "Blitz 4x4 (3 boards)", "size": 4, "givens": -1, "q": "", "boards": 3},
 	{"name": "9x9 Cozy (42 numbers shown)", "size": 9, "givens": 42, "q": "boost"},
 	{"name": "9x9 Adventurer (36 shown)", "size": 9, "givens": 36, "q": "even"},
 	{"name": "9x9 Hero (32 shown)", "size": 9, "givens": 32, "q": "even"},
@@ -32,13 +35,28 @@ const HOW_TO := [
 	["Rook's shop", "Whetstones upgrade a die (d4 > d6 > d8 > d10; 9x9 needs d10s for 7, 8, 9). Extra dice: Mirror (value -1, value or +1), Safe (misses are free), Golden (+2 gold), Loaded (rerolls useless faces). Scribe's quill memos the possible numbers on tiles. A d10 shows 0-9: its 0 is wild."],
 	["Curses", "Hex: rival loses a roll. Blight: 2 of the rival's dice turn into 1s when they lock. Shackle: rival holds only 1 die. A Ward blocks one curse."],
 ]
-const A := "res://assets/"
+## Shown once per device the first time an item appears in Rook's shop.
+const SHOP_TIPS := {
+	"whet": "Tip: on 9x9 only a d10 can roll 7, 8 or 9. Sharpen your dice early.",
+	"dice": "Tip: more dice means more numbers to place each turn.",
+	"mir": "Tip: a Mirror die fits almost anywhere: it counts as its value, one less or one more.",
+	"safe": "Tip: use the Safe die when you are not sure where a number goes.",
+	"gold": "Tip: the Golden die pays for itself after a few hits.",
+	"load": "Tip: the Loaded die rerolls numbers your board no longer needs.",
+	"hint": "Tip: a hint shows the right tile for the die you picked.",
+	"roll": "Tip: an extra roll helps when one number is still missing.",
+	"scribe": "Tip: the quill writes the possible numbers on hard tiles.",
+	"hex": "Tip: curses hit the rival you pick at their next turn.",
+	"blight": "Tip: Blight is strongest against rivals with many big dice.",
+	"shackle": "Tip: Shackle stops a rival from holding their best dice.",
+	"ward": "Tip: a Ward waits until a curse comes, then blocks it.",
+}
+const A := Kit.A
 const FIREBASE_URL := "https://dicedoku-ac99f-default-rtdb.firebaseio.com"
 var online: Online = null
 var online_backend = null   # tests inject a fake backend here
 var join_code := ""
 var _idle_shown := false
-var _tex_cache := {}
 
 var game: Game
 var screen := "lobby"
@@ -67,29 +85,32 @@ var toast_left := 0.0
 func _ready() -> void:
 	build()
 
+func _enter_tree() -> void:
+	if not get_tree().node_added.is_connected(Kit.wrap_wide):
+		get_tree().node_added.connect(Kit.wrap_wide)
+
+func _exit_tree() -> void:
+	if get_tree().node_added.is_connected(Kit.wrap_wide):
+		get_tree().node_added.disconnect(Kit.wrap_wide)
+
+const SETTINGS := Prefs.PATH
+var board_view: BoardView
+var settings_view: SettingsView
+var online_view: OnlineView
+var auth: Auth
+
 ## Builds the permanent nodes once; safe to call before the node is in a running tree (tests).
-const SETTINGS := "user://settings.cfg"
-
-func load_settings() -> void:
-	var cf := ConfigFile.new()
-	var lang := Lang.from_locale(OS.get_locale())
-	if cf.load(SETTINGS) == OK:
-		lang = str(cf.get_value("prefs", "lang", lang))
-		muted = bool(cf.get_value("prefs", "muted", false))
-	Lang.set_lang(lang)
-
-func save_settings() -> void:
-	var cf := ConfigFile.new()
-	cf.load(SETTINGS)
-	cf.set_value("prefs", "lang", Lang.code)
-	cf.set_value("prefs", "muted", muted)
-	cf.save(SETTINGS)
-
 func build() -> void:
 	if body != null:
 		return
-	load_settings()
-	theme = _make_theme()
+	Prefs.load_all()
+	theme = Kit.make_theme()
+	board_view = BoardView.new(self)
+	online_view = OnlineView.new(self)
+	auth = Auth.new()
+	add_child(auth)
+	settings_view = SettingsView.new(self)
+	tuner = TunerView.new(self)
 	var bg := ColorRect.new()
 	bg.color = C_PARCH
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -104,6 +125,7 @@ func build() -> void:
 		map.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		bg.add_child(map)
 	var scroll := ScrollContainer.new()
+	scroll.name = "scroll"
 	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	add_child(scroll)
@@ -132,7 +154,8 @@ func build() -> void:
 	toast_panel.add_child(toast_label)
 	toast_panel.visible = false
 	_build_drawer()
-	_build_fx()
+	fx = Fx.new(self)
+	add_child(fx)
 	add_child(toast_panel)
 	show_lobby()
 
@@ -140,7 +163,7 @@ func _process(delta: float) -> void:
 	if is_online() and screen == "game" and online.can_replace_idle() != _idle_shown:
 		_idle_shown = online.can_replace_idle()
 		show_game()
-	if is_bot_turn() and (screen == "game" or screen == "pass") and (not is_online() or online.host):
+	if is_bot_turn() and (screen == "game" or screen == "pass") and (not is_online() or online.bot_runner()):
 		bot_wait -= delta
 		if bot_wait <= 0.0:
 			bot_wait = BOT_DELAY
@@ -150,168 +173,56 @@ func _process(delta: float) -> void:
 		if toast_left <= 0.0:
 			toast_panel.visible = false
 
-# ---------- helpers ----------
+# ---------- helpers (shared look lives in ui/kit.gd) ----------
 
-func _box(bg: Color, radius: int = 8, border: Color = C_INK, bw: int = 0) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.set_corner_radius_all(radius)
-	sb.border_color = border
-	sb.set_border_width_all(bw)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
-	sb.content_margin_top = 8
-	sb.content_margin_bottom = 8
-	return sb
-
-## Default font with a Chinese fallback (a subset of Noto Sans SC built by the fonts workflow).
-func _font() -> Font:
-	var path := "res://assets/fonts/NotoSansSC-subset.ttf"
-	if not ResourceLoader.exists(path):
-		return null
-	var base: Font = ThemeDB.fallback_font.duplicate()
-	base.fallbacks = [load(path)]
-	return base
-
-func _make_theme() -> Theme:
-	var th := Theme.new()
-	var fnt := _font()
-	if fnt != null:
-		th.default_font = fnt
-	th.default_font_size = 22
-	th.set_color("font_color", "Label", C_INK)
-	th.set_stylebox("normal", "Button", _box(C_WOOD))
-	th.set_stylebox("hover", "Button", _box(C_WOOD.lightened(0.15)))
-	th.set_stylebox("pressed", "Button", _box(C_WOOD.darkened(0.2)))
-	th.set_stylebox("disabled", "Button", _box(C_STONE.lightened(0.3)))
-	th.set_stylebox("focus", "Button", StyleBoxEmpty.new())
-	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
-		th.set_color(c, "Button", C_PARCH)
-	th.set_color("font_disabled_color", "Button", C_PARCH.darkened(0.15))
-	th.set_stylebox("normal", "LineEdit", _box(Color.WHITE, 6, C_WOOD, 2))
-	th.set_color("font_color", "LineEdit", C_INK)
-	th.set_stylebox("normal", "OptionButton", _box(C_WOOD))
-	th.set_stylebox("hover", "OptionButton", _box(C_WOOD.lightened(0.15)))
-	th.set_stylebox("pressed", "OptionButton", _box(C_WOOD.darkened(0.2)))
-	th.set_stylebox("focus", "OptionButton", StyleBoxEmpty.new())
-	th.set_color("font_color", "OptionButton", C_PARCH)
-	th.set_color("font_hover_color", "OptionButton", C_PARCH)
-	th.set_stylebox("panel", "PanelContainer", _box(C_PARCH_DARK, 12, C_WOOD, 2))
-	th.set_constant("icon_max_width", "OptionButton", 32)
-	th.set_constant("icon_max_width", "PopupMenu", 32)
-	var parch := tbox("ui/parchment_panel.svg", 32, 22)
-	if parch != null:
-		th.set_stylebox("panel", "PanelContainer", parch)
-	var wood := tbox("ui/wood_bar.svg", 22, 18)
-	if wood != null:
-		th.set_stylebox("normal", "Button", wood)
-		th.set_stylebox("hover", "Button", tbox("ui/wood_bar.svg", 22, 18, Color(1.15, 1.1, 1.0)))
-		th.set_stylebox("pressed", "Button", tbox("ui/wood_bar.svg", 22, 18, Color(0.8, 0.75, 0.7)))
-		th.set_stylebox("disabled", "Button", tbox("ui/wood_bar.svg", 22, 18, Color(0.75, 0.75, 0.75, 0.55)))
-		for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
-			th.set_color(c, "Button", C_PARCH)
-		th.set_color("font_outline_color", "Button", C_INK)
-		th.set_constant("outline_size", "Button", 4)
-	return th
-
-## Loads an asset if present (missing art falls back to the plain look).
 func tex(rel: String) -> Texture2D:
-	if not _tex_cache.has(rel):
-		var path := A + rel
-		_tex_cache[rel] = load(path) if ResourceLoader.exists(path) else null
-	return _tex_cache[rel]
+	return Kit.tex(rel)
 
 func tbox(rel: String, margin: int, content: int, mod: Color = Color.WHITE) -> StyleBoxTexture:
-	var t := tex(rel)
-	if t == null:
-		return null
-	var sb := StyleBoxTexture.new()
-	sb.texture = t
-	sb.texture_margin_left = margin
-	sb.texture_margin_right = margin
-	sb.texture_margin_top = margin
-	sb.texture_margin_bottom = margin
-	sb.content_margin_left = content
-	sb.content_margin_right = content
-	sb.content_margin_top = content * 0.6
-	sb.content_margin_bottom = content * 0.6
-	sb.modulate_color = mod
-	return sb
+	return Kit.tbox(rel, margin, content, mod)
 
-## Character portrait: class layer stacked on the race body (same 256 px template); falls back to older art.
+func _box(bg: Color, radius: int = 8, border: Color = C_INK, bw: int = 0) -> StyleBoxFlat:
+	return Kit.box(bg, radius, border, bw)
+
 func portrait(race: String, cls: String, px: int) -> Control:
-	var body_t := tex("characters/race_%s.svg" % race)
-	if body_t == null:
-		var old := tex("characters/pet_%s.svg" % Rules.LEGACY_PORTRAIT.get(race, race))
-		if old == null:
-			var l := lbl("", 1)
-			l.custom_minimum_size = Vector2(1, 1)
-			return l
-		return _layer(old, px)
-	var holder := Control.new()
-	holder.custom_minimum_size = Vector2(px, px)
-	holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var b := _layer(body_t, px)
-	b.set_anchors_preset(Control.PRESET_FULL_RECT)
-	holder.add_child(b)
-	var ct := tex("characters/class_%s.svg" % cls)
-	if ct != null:
-		var c := _layer(ct, px)
-		c.set_anchors_preset(Control.PRESET_FULL_RECT)
-		holder.add_child(c)
-	return holder
-
-func _layer(t: Texture2D, px: int) -> TextureRect:
-	var r := TextureRect.new()
-	r.texture = t
-	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	r.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	r.custom_minimum_size = Vector2(px, px)
-	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return r
+	return Kit.portrait(race, cls, px)
 
 func hero(q: PlayerState) -> String:
-	return Lang.f("HERO_TITLE", [Lang.t(Rules.PET_NAMES.get(q.pet, q.pet)), Lang.t(Rules.CLASS_NAMES.get(q.cls, ""))]).strip_edges()
+	return Kit.hero(q)
 
 func img(rel: String, px: int) -> TextureRect:
-	var r := TextureRect.new()
-	r.texture = tex(rel)
-	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	r.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	r.custom_minimum_size = Vector2(px, px)
-	return r
+	return Kit.img(rel, px)
 
-## Clears the page. Leaving the game screen also closes any open tab; redrawing the game keeps it open.
+func lbl(text: String, size: int = 22, color: Color = C_INK) -> Label:
+	return Kit.lbl(text, size, color)
+
+func btn(text: String, cb: Callable, disabled: bool = false) -> Button:
+	return Kit.btn(text, cb, disabled)
+
+func row_wrap() -> HFlowContainer:
+	return Kit.row_wrap()
+
+func row() -> HBoxContainer:
+	return Kit.row()
+
+func pet_name(pet: String) -> String:
+	return Kit.pet_name(pet)
+
+## Clears the page. Leaving the game screen also closes any open tab; redrawing the game keeps it open
+## (and keeps the board node, which is restyled in place).
 func clear(keep_tab: bool = false) -> void:
 	if tabbar != null:
 		tabbar.visible = false
 		drawer.visible = false
 		if not keep_tab:
 			drawer_open = ""
+	if keep_tab:
+		board_view.detach()
+	else:
+		board_view.drop()
 	for c in body.get_children():
 		body.remove_child(c)
 		c.queue_free()
-
-func lbl(text: String, size: int = 22, color: Color = C_INK) -> Label:
-	var l := Label.new()
-	l.text = Lang.t(text)
-	l.add_theme_font_size_override("font_size", size)
-	l.add_theme_color_override("font_color", color)
-	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	return l
-
-func btn(text: String, cb: Callable, disabled: bool = false) -> Button:
-	var b := Button.new()
-	b.text = Lang.t(text)
-	b.disabled = disabled
-	b.pressed.connect(cb)
-	return b
-
-func row() -> HBoxContainer:
-	var r := HBoxContainer.new()
-	r.add_theme_constant_override("separation", 10)
-	return r
 
 func panel(title: String) -> VBoxContainer:
 	var pc := PanelContainer.new()
@@ -327,11 +238,20 @@ func toast(msg: String) -> void:
 	if msg == "":
 		return
 	toast_label.text = Lang.t(msg)
+	toast_label.add_theme_font_size_override("font_size", Kit.fs(22))
 	toast_panel.visible = true
 	toast_left = 2.8
 
-func pet_name(pet: String) -> String:
-	return Lang.t(Rules.PET_NAMES.get(pet, pet))
+## Rebuilds the theme and the current screen (after a language or text size change).
+func redraw_all() -> void:
+	theme = Kit.make_theme()
+	board_view.drop()
+	if screen == "game" and game != null:
+		show_game()
+	elif screen == "lobby":
+		show_lobby()
+	else:
+		refresh()
 
 # ---------- lobby ----------
 
@@ -354,7 +274,7 @@ func show_lobby() -> void:
 	ol.item_selected.connect(_on_lang)
 	lr.add_child(ol)
 	body.add_child(lr)
-	body.add_child(lbl("v0.12-dev", 18, C_STONE))
+	body.add_child(lbl("v0.13-dev", 18, C_MUTED))
 	var v := panel("New game")
 	var r := row()
 	r.add_child(lbl("Mode"))
@@ -418,6 +338,28 @@ func show_lobby() -> void:
 		seat.add_child(pr2)
 		v.add_child(seat)
 	v.add_child(btn("Start adventure", start_from_lobby))
+	if not read_save().is_empty():
+		var cb := btn("Continue game", continue_game)
+		cb.name = "btn_continue"
+		if tex("icons/continue.svg") != null:
+			cb.icon = tex("icons/continue.svg")
+			cb.add_theme_constant_override("icon_max_width", 34)
+		body.add_child(cb)
+	if not Prefs.tutorial_done and not Prefs.tutorial_offered:
+		var ov := panel("")
+		ov.name = "first_run"
+		var orow := row()
+		if tex("characters/merchant_raccoon.svg") != null:
+			orow.add_child(img("characters/merchant_raccoon.svg", 72))
+		orow.add_child(lbl("New here? Rook can show you how to play in 2 minutes.", 20, C_WOOD))
+		ov.add_child(orow)
+		var obr := row_wrap()
+		var oy := btn("Show me", _on_first_run.bind(true))
+		oy.name = "btn_first_yes"
+		obr.add_child(oy)
+		obr.add_child(btn("I know how to play", _on_first_run.bind(false)))
+		ov.add_child(obr)
+		body.move_child(ov.get_parent(), 2)
 	var tb := btn("Tutorial: learn to play in 2 minutes", start_tutorial)
 	tb.name = "btn_tutorial"
 	body.add_child(tb)
@@ -452,6 +394,13 @@ func _fill_lobby_tabs() -> void:
 		bh.icon = tex("icons/hint_scroll.svg")
 		bh.add_theme_constant_override("icon_max_width", 34)
 	tabbar.add_child(bh)
+	var bs := btn("Settings", toggle_drawer.bind("settings"))
+	bs.name = "tab_settings"
+	bs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if tex("icons/settings.svg") != null:
+		bs.icon = tex("icons/settings.svg")
+		bs.add_theme_constant_override("icon_max_width", 34)
+	tabbar.add_child(bs)
 	tabbar.visible = true
 	_fill_drawer_body()
 
@@ -463,10 +412,19 @@ func _how_to(parent: Control) -> void:
 		h.add_child(lbl(sec[0], 20, C_WOOD))
 		h.add_child(lbl(sec[1], 17))
 
+## First launch: asked once whether to play the tutorial.
+func _on_first_run(yes: bool) -> void:
+	Prefs.tutorial_offered = true
+	Prefs.save_all()
+	if yes:
+		start_tutorial()
+	else:
+		show_lobby()
+
 func _on_lang(ix: int) -> void:
 	Lang.set_lang(Lang.LANGS[ix])
-	save_settings()
-	show_lobby()
+	Prefs.save_all()
+	redraw_all()
 
 func _on_type(ix: int, seat: int) -> void:
 	lobby["types"][seat] = ix
@@ -484,7 +442,14 @@ func _on_count(ix: int) -> void:
 	lobby["count"] = ix + 1
 	show_lobby()
 
+var _replace_ok_until := 0
+
 func start_from_lobby() -> void:
+	if not read_save().is_empty() and Time.get_ticks_msec() > _replace_ok_until:
+		_replace_ok_until = Time.get_ticks_msec() + 6000
+		toast("You have a saved game. Tap Start again to replace it.")
+		return
+	_replace_ok_until = 0
 	var seats := []
 	for i in lobby["count"]:
 		var pet: String = Rules.PETS[lobby["pets"][i]]
@@ -499,11 +464,16 @@ func start_from_lobby() -> void:
 			cls = hero[1]
 		seats.append({"name": nm if nm != "" else Lang.f("Player {0}", [i + 1]), "pet": pet, "cls": cls, "bot": BOT_LEVELS[lobby["types"][i]]})
 	var m: Dictionary = MODES[lobby["mode"]]
-	start_game(m["size"], seats, -1, -1, m["givens"], m["q"])
+	start_game(m["size"], seats, -1, -1, m["givens"], m["q"], int(m.get("boards", 1)))
 
-func start_game(n: int, seats: Array, seed_value: int = -1, dice_seed: int = -1, givens: int = -1, qmode: String = "") -> void:
+## Local games always use explicit seeds so they can be saved and replayed exactly.
+func start_game(n: int, seats: Array, seed_value: int = -1, dice_seed: int = -1, givens: int = -1, qmode: String = "", boards: int = 1) -> void:
 	var s := seed_value if seed_value >= 0 else randi() % 2147483647
-	game = Game.new(n, s, seats, dice_seed, givens, qmode)
+	var ds := dice_seed if dice_seed >= 0 else randi() % 2147483647
+	game = Game.new(n, s, seats, ds, givens, qmode, boards)
+	last_setup = {"n": n, "seed": s, "dice_seed": ds, "givens": givens, "mode": qmode, "boards": boards, "seats": seats.duplicate(true)}
+	save_log = []
+	write_save()
 	sel = -1
 	upgrade_mode = false
 	memo_mode = false
@@ -550,7 +520,64 @@ func after(res: Dictionary) -> void:
 func act(a: Dictionary) -> Dictionary:
 	if is_online():
 		return online.act(a)
-	return game.apply(a)
+	var res := game.apply(a)
+	if res.get("ok", false):
+		save_log.append(a)
+		write_save()
+	return res
+
+# ---------- save & continue (local games, not the tutorial) ----------
+
+const SAVE_PATH := "user://save_game.json"
+var last_setup := {}
+var save_log: Array = []
+
+func write_save() -> void:
+	if is_online() or tut >= 0 or last_setup.is_empty():
+		return
+	if game == null or game.over:
+		clear_save()
+		return
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify({"v": 1, "setup": last_setup, "acts": save_log}))
+
+func clear_save() -> void:
+	if FileAccess.file_exists(SAVE_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SAVE_PATH))
+
+func read_save() -> Dictionary:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return {}
+	var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
+	return d if d is Dictionary and d.has("setup") else {}
+
+## Rebuilds the saved match by replaying every action (games are deterministic for a given seed).
+func continue_game() -> void:
+	var d := read_save()
+	if d.is_empty():
+		return
+	var st: Dictionary = d["setup"]
+	game = Game.new(int(st["n"]), int(st["seed"]), st["seats"], int(st["dice_seed"]), int(st["givens"]), str(st["mode"]), int(st.get("boards", 1)))
+	for a in d["acts"]:
+		game.apply(a)
+	last_setup = st
+	save_log = d["acts"].duplicate()
+	sel = -1
+	upgrade_mode = false
+	memo_mode = false
+	target = -1
+	shown_cur = -1
+	refresh()
+
+## Same settings and seats; the first seat rotates by one each rematch.
+func rematch() -> void:
+	if last_setup.is_empty():
+		show_lobby()
+		return
+	var seats: Array = last_setup["seats"].duplicate(true)
+	seats.push_back(seats.pop_front())
+	start_game(int(last_setup["n"]), seats, -1, -1, int(last_setup["givens"]), str(last_setup["mode"]), int(last_setup.get("boards", 1)))
 
 func is_online() -> bool:
 	return online != null and online.code != ""
@@ -637,8 +664,13 @@ func show_game() -> void:
 	_tracker(p)
 	_dice(p)
 	_fill_drawer()
-	var bottom := row()
-	bottom.add_child(btn("Sound: off" if muted else "Sound: on", _on_mute))
+	var bottom := row_wrap()
+	var bset := btn("Settings", toggle_drawer.bind("settings"))
+	bset.name = "btn_settings"
+	if tex("icons/settings.svg") != null:
+		bset.icon = tex("icons/settings.svg")
+		bset.add_theme_constant_override("icon_max_width", 30)
+	bottom.add_child(bset)
 	bottom.add_child(btn("Quit to lobby", _leave_online))
 	body.add_child(bottom)
 	var spacer := Control.new()
@@ -658,44 +690,12 @@ func _phase(p: PlayerState) -> String:
 		return "Roll your dice"
 	return "Tap dice to hold, then Roll again or Lock"
 
-## Board = dark frame; boxes are separated by thick gaps and cells by thin gaps, so the lines are the
-## background showing through. Gaps of 3/7 px survive any screen scaling (1 px borders vanished on phones).
+## Board = dark frame; boxes are separated by thick gaps and cells by thin gaps (ui/board_view.gd).
 func _board(p: PlayerState) -> void:
-	var n := game.size
-	var thin := 3
-	var thick := 7
-	var px := int(min(74.0, (660.0 - thick * (n / game.bc + 1) - thin * n) / n))
 	var svs := []
 	if sel >= 0 and sel < p.dv.size():
 		svs = [10] if game.is_wild(p, sel) else game.die_values(p, sel)
-	var frame := PanelContainer.new()
-	var fsb := StyleBoxFlat.new()
-	fsb.bg_color = C_INK
-	fsb.set_corner_radius_all(6)
-	fsb.content_margin_left = thick
-	fsb.content_margin_right = thick
-	fsb.content_margin_top = thick
-	fsb.content_margin_bottom = thick
-	frame.add_theme_stylebox_override("panel", fsb)
-	var boxes := GridContainer.new()
-	boxes.columns = n / game.bc
-	boxes.add_theme_constant_override("h_separation", thick)
-	boxes.add_theme_constant_override("v_separation", thick)
-	for by in n / game.br:
-		for bx in n / game.bc:
-			var box := GridContainer.new()
-			box.columns = game.bc
-			box.add_theme_constant_override("h_separation", thin)
-			box.add_theme_constant_override("v_separation", thin)
-			for a in game.br:
-				for c in game.bc:
-					box.add_child(_cell(p, (by * game.br + a) * n + bx * game.bc + c, px, svs))
-			boxes.add_child(box)
-	frame.add_child(boxes)
-	var cc := CenterContainer.new()
-	cc.name = "board"
-	cc.add_child(frame)
-	body.add_child(cc)
+	body.add_child(board_view.view(game, p, svs))
 
 ## One of 5 floor tile variants, picked from the cell and seat so the floor looks varied but never changes between redraws.
 func tile_path(p: PlayerState, i: int, given: bool) -> String:
@@ -706,52 +706,6 @@ func tile_path(p: PlayerState, i: int, given: bool) -> String:
 	if tex(path) == null:
 		return "board/stone_tile_given.svg" if given else "board/stone_tile.svg"
 	return path
-
-func _cell(p: PlayerState, i: int, px: int, svs: Array) -> Button:
-	var v: int = p.grid[i]
-	var given: bool = p.puz[i] != 0
-	var b := Button.new()
-	b.name = "cell_%d" % i
-	b.custom_minimum_size = Vector2(px, px)
-	b.text = str(v) if v != 0 else ""
-	var memo_txt := ""
-	if v == 0 and p.memo.has(i):
-		var cs := []
-		for w in game.candidates(p, i):
-			cs.append(str(w))
-		memo_txt = " ".join(PackedStringArray(cs))
-		b.text = memo_txt
-		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var bgc := C_STONE.darkened(0.15) if given else C_STONE.lightened(0.55)
-	var lit := false
-	for w in svs:
-		if v == 0 and game.legal(p, i, w):
-			lit = true
-	if lit:
-		bgc = C_TORCH.lightened(0.25)
-	var sb: StyleBox = StyleBoxFlat.new()
-	sb.bg_color = bgc
-	var tile := tbox(tile_path(p, i, given), 0, 0)
-	if tile != null:
-		tile.content_margin_top = 0
-		tile.content_margin_bottom = 0
-		tile.modulate_color = C_TORCH.lightened(0.35) if bgc == C_TORCH.lightened(0.25) else Color.WHITE
-		sb = tile
-	for st in ["normal", "hover", "pressed", "disabled"]:
-		b.add_theme_stylebox_override(st, sb)
-	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	b.add_theme_color_override("font_outline_color", C_INK if not given else Color(0, 0, 0, 0))
-	b.add_theme_constant_override("outline_size", 0 if given else 5)
-	var fc := C_PARCH if given else C_TORCH
-	for st in ["font_color", "font_hover_color", "font_pressed_color"]:
-		b.add_theme_color_override(st, fc)
-	b.add_theme_font_size_override("font_size", int(px * 0.55) if memo_txt == "" else maxi(11, int(px * 0.2)))
-	if memo_txt != "":
-		for st in ["font_color", "font_hover_color", "font_pressed_color"]:
-			b.add_theme_color_override(st, C_INK)
-		b.add_theme_constant_override("outline_size", 0)
-	b.pressed.connect(_on_cell.bind(i))
-	return b
 
 func _tracker(p: PlayerState) -> void:
 	var parts := []
@@ -798,13 +752,28 @@ func _dice(p: PlayerState) -> void:
 		for st in ["normal", "hover", "pressed", "disabled"]:
 			b.add_theme_stylebox_override(st, sb)
 		b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		style_die_number(b, sb, f)
+		Kit.style_die_number(b, sb, f)
 		for c in ["font_color", "font_hover_color", "font_pressed_color"]:
 			b.add_theme_color_override(c, Color.WHITE)
 		b.add_theme_color_override("font_outline_color", C_INK)
 		b.add_theme_constant_override("outline_size", 6)
 		if i < p.du.size() and p.du[i]:
 			b.modulate = Color(1, 1, 1, 0.3)
+		var badge := ""
+		if i == sel:
+			badge = "icons/selected.svg"
+		elif i < p.dh.size() and p.dh[i] and not p.lk:
+			badge = "icons/held.svg"
+		if badge != "" and tex(badge) != null:
+			var bi := TextureRect.new()
+			bi.name = "badge"
+			bi.texture = tex(badge)
+			bi.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			bi.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			bi.size = Vector2(32, 32)
+			bi.position = Vector2(62, -4)
+			bi.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			b.add_child(bi)
 		b.pressed.connect(_on_die.bind(i))
 		# ring shows held (gold) and selected (green)
 		var ring := PanelContainer.new()
@@ -818,7 +787,12 @@ func _dice(p: PlayerState) -> void:
 		var dv := VBoxContainer.new()
 		dv.add_theme_constant_override("separation", 0)
 		dv.add_child(b)
-		var cap := lbl("d%d%s%s" % [f, Lang.t(tag) if tag != "" else "", Lang.t(extra) if extra != "" else ""], 15, C_INK)
+		var state := ""
+		if i == sel:
+			state = Lang.t(" picked")
+		elif i < p.dh.size() and p.dh[i] and not p.lk:
+			state = Lang.t(" held")
+		var cap := lbl("d%d%s%s%s" % [f, Lang.t(tag) if tag != "" else "", Lang.t(extra) if extra != "" else "", state], 15, C_INK)
 		cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		dv.add_child(cap)
 		ring.add_child(dv)
@@ -834,7 +808,7 @@ func _dice(p: PlayerState) -> void:
 	var info_l := lbl(info, 18)
 	info_l.name = "gold_info"
 	v.add_child(info_l)
-	var r := row()
+	var r := row_wrap()
 	var rolled := not p.dv.is_empty()
 	var bt := p.bot != ""
 	var b_roll := btn("Roll", _on_roll, bt or p.lk or p.rolls < 1)
@@ -882,8 +856,10 @@ func _shop(p: PlayerState) -> void:
 		op.item_selected.connect(func(ix: int) -> void: target = rv[ix])
 		r.add_child(op)
 		v.add_child(r)
+	var new_tips := []
 	for o in offers:
 		var r := row()
+		var tip_id: String = "dice" if str(o["id"]) in ["d4", "d6", "d8", "d10"] else str(o["id"])
 		var sold: bool = o["id"] != "whet" and p.bt.has(o["id"])
 		var text := "%s - %s" % [Lang.t(o["n"]), Lang.t(o["d"])]
 		if o.has("x") and rv.size() == 1:
@@ -901,6 +877,17 @@ func _shop(p: PlayerState) -> void:
 		b.custom_minimum_size = Vector2(96, 0)
 		r.add_child(b)
 		v.add_child(r)
+		if SHOP_TIPS.has(tip_id) and not Prefs.tips_seen.has(tip_id) and not new_tips.has(tip_id):
+			new_tips.append(tip_id)
+			var tr := row()
+			tr.name = "tip_" + tip_id
+			if tex("icons/tip.svg") != null:
+				tr.add_child(img("icons/tip.svg", 28))
+			tr.add_child(lbl(SHOP_TIPS[tip_id], 16, C_GLOW))
+			v.add_child(tr)
+	if not new_tips.is_empty() and p.bot == "":
+		Prefs.tips_seen.append_array(new_tips)
+		Prefs.save_all()
 
 func _players() -> void:
 	var v := panel("Party")
@@ -924,22 +911,37 @@ func _players() -> void:
 func show_results() -> void:
 	screen = "results"
 	clear()
+	clear_save()
 	body.add_child(lbl("The dungeon is quiet", 40, C_WOOD))
 	var v := panel("Results")
-	var place := 1
-	for j in game.ranking():
-		var q: PlayerState = game.players[j]
+	for pl in game.places():
+		var q: PlayerState = game.players[pl[0]]
+		var place: int = pl[1]
 		var s := "%d. " % place + Lang.f("{0} the {1}", [q.name, hero(q)])
 		if q.done:
 			s += Lang.f("  -  score {0} ({1} turns, {2} mistakes)", [q.score(), q.turn, q.mis])
 		elif q.lost:
-			s += "  -  out after 3 mistakes"
+			s += Lang.t("  -  out after 3 mistakes")
 		var rr := row()
 		rr.add_child(portrait(q.pet, q.cls, 64))
+		if place == 1 and q.done and tex("icons/trophy.svg") != null:
+			rr.add_child(img("icons/trophy.svg", 40))
 		rr.add_child(lbl(s, 22))
 		v.add_child(rr)
-		place += 1
-	body.add_child(btn("New game", _leave_online))
+	var shared := 0
+	for pl in game.places():
+		if pl[1] == 1 and game.players[pl[0]].done:
+			shared += 1
+	if shared > 1:
+		v.add_child(lbl("Shared victory! Equal score, mistakes and gold.", 18, C_WOOD))
+	v.add_child(lbl("Ties: fewer mistakes win, then more gold left. Finishing first does not matter.", 15, C_STONE))
+	var br := row_wrap()
+	if not is_online():
+		var rb := btn("Rematch (next player starts)", rematch)
+		rb.name = "btn_rematch"
+		br.add_child(rb)
+	br.add_child(btn("New game", _leave_online))
+	body.add_child(br)
 
 # ---------- guided tutorial (on rails) ----------
 
@@ -966,6 +968,7 @@ var tut_vals := []
 func start_tutorial() -> void:
 	var nm: String = str(lobby["names"][0]).strip_edges()
 	var seat := {"name": nm if nm != "" else Lang.t("Hero"), "pet": Rules.PETS[lobby["pets"][0]], "cls": Rules.CLASSES[lobby["classes"][0]], "bot": ""}
+	tut = 0
 	start_game(4, [seat], 2024, 7)
 	var p := game.current()
 	tut_cell = p.grid.find(0)
@@ -1017,10 +1020,10 @@ func _on_tut_next() -> void:
 
 func _on_tut_finish() -> void:
 	tut = -1
-	var cf := ConfigFile.new()
-	cf.load(SETTINGS)
-	cf.set_value("prefs", "tutorial_done", true)
-	cf.save(SETTINGS)
+	Prefs.tutorial_done = true
+	Prefs.tutorial_offered = true
+	Prefs.save_all()
+	game = null
 	show_lobby()
 
 func _tut_panel() -> void:
@@ -1135,11 +1138,14 @@ func _fill_drawer_body() -> void:
 	elif drawer_open == "howto":
 		panel_parent = null
 		_how_to(drawer_box)
+	elif drawer_open == "settings":
+		panel_parent = null
+		settings_view.fill(drawer_box)
 	panel_parent = null
 	drawer.visible = drawer_open != ""
 
 func toggle_drawer(which: String) -> void:
-	if tut >= 0 and screen == "game" and drawer_open != which and not tut_allows(which):
+	if tut >= 0 and screen == "game" and drawer_open != which and which != "settings" and not tut_allows(which):
 		return
 	var opening := drawer_open != which
 	drawer_open = which if opening else ""
@@ -1163,176 +1169,18 @@ func open_drawer(which: String) -> void:
 	drawer_open = ""
 	toggle_drawer(which)
 
-# ---------- dice number tuner ----------
+# ---------- effects (ui/fx.gd) ----------
 
-## Number position on each gem: [x offset, y offset, font size]. Eddie's tuned values go here.
-## Tuned by Eddie on 2026-10-30 with the dice tuner: d4=0,6,40;d6=1,0,39;d8=0,0,40;d10=0,-3,40
-const DIE_TUNE_DEFAULT := {4: [0, 6, 40], 6: [1, 0, 39], 8: [0, 0, 40], 10: [0, -3, 40]}
-var die_tune := {}
-const TUNE_PATH := "user://dice_tune.cfg"
-
-func tune_for(f: int) -> Array:
-	if die_tune.is_empty():
-		die_tune = DIE_TUNE_DEFAULT.duplicate(true)
-		var cf := ConfigFile.new()
-		if cf.load(TUNE_PATH) == OK:
-			for k in die_tune:
-				die_tune[k] = cf.get_value("dice", "d%d" % k, die_tune[k])
-	return die_tune.get(f, [0, 0, 40])
-
-## Applies the tuned number position/size to a die button that uses the gem stylebox.
-func style_die_number(b: Button, sb: StyleBox, f: int) -> void:
-	var t := tune_for(f)
-	if sb is StyleBoxTexture:
-		sb.content_margin_left = maxi(0, 2 * int(t[0]))
-		sb.content_margin_right = maxi(0, -2 * int(t[0]))
-		sb.content_margin_top = maxi(0, 2 * int(t[1]))
-		sb.content_margin_bottom = maxi(0, -2 * int(t[1]))
-	b.add_theme_font_size_override("font_size", int(t[2]))
-
-func tune_code() -> String:
-	var parts := []
-	for k in [4, 6, 8, 10]:
-		var t := tune_for(k)
-		parts.append("d%d=%d,%d,%d" % [k, t[0], t[1], t[2]])
-	return ";".join(PackedStringArray(parts))
-
-var _tune_previews := {}
-var _tune_code_edit: LineEdit
-
-func show_tuner() -> void:
-	screen = "tuner"
-	clear()
-	_tune_previews = {}
-	body.add_child(lbl("Dice number tuner", 40, C_WOOD))
-	body.add_child(lbl("Move each number until it sits in the middle of its gem. Your settings are saved on this device. Then tap Copy and send the code to Claudio so everyone gets them.", 18))
-	for f in [4, 6, 8, 10]:
-		var v := panel("d%d" % f)
-		var r := row()
-		var previews := []
-		for val in [Rules.face_label(f, f), "8" if f >= 8 else "3"]:
-			var b := Button.new()
-			b.custom_minimum_size = Vector2(92, 92)
-			b.text = str(val)
-			_paint_die(b, f)
-			r.add_child(b)
-			previews.append(b)
-		var big := Button.new()
-		big.custom_minimum_size = Vector2(184, 184)
-		big.text = "5" if f >= 6 else "2"
-		_paint_die(big, f, 2.0)
-		r.add_child(big)
-		previews.append(big)
-		_tune_previews[f] = previews
-		v.add_child(r)
-		var t := tune_for(f)
-		var names := ["Left / right", "Up / down", "Size"]
-		var ranges := [[-20, 20], [-24, 24], [20, 60]]
-		for k in 3:
-			var sr := row()
-			sr.add_child(lbl(names[k], 18))
-			var sl := HSlider.new()
-			sl.min_value = ranges[k][0]
-			sl.max_value = ranges[k][1]
-			sl.step = 1
-			sl.value = t[k]
-			sl.custom_minimum_size = Vector2(320, 40)
-			sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			var val_l := lbl(str(t[k]), 18)
-			val_l.autowrap_mode = TextServer.AUTOWRAP_OFF
-			val_l.custom_minimum_size = Vector2(48, 0)
-			val_l.size_flags_horizontal = Control.SIZE_SHRINK_END
-			sl.value_changed.connect(_on_tune.bind(f, k, val_l))
-			sr.add_child(sl)
-			sr.add_child(val_l)
-			v.add_child(sr)
-	var cv := panel("Code to send")
-	_tune_code_edit = LineEdit.new()
-	_tune_code_edit.text = tune_code()
-	_tune_code_edit.editable = true
-	cv.add_child(_tune_code_edit)
-	var br := row()
-	br.add_child(btn("Copy code", _on_tune_copy))
-	br.add_child(btn("Reset", _on_tune_reset))
-	br.add_child(btn("Back", show_lobby))
-	cv.add_child(br)
-
-func _paint_die(b: Button, f: int, scale_k: float = 1.0) -> void:
-	var gem := tbox("dice/gem_d%d.svg" % f, 0, 0)
-	var sb: StyleBox = gem if gem != null else _box(DIE_COLORS.get(f, C_WOOD), 12)
-	for st in ["normal", "hover", "pressed", "disabled"]:
-		b.add_theme_stylebox_override(st, sb)
-	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	for c in ["font_color", "font_hover_color", "font_pressed_color"]:
-		b.add_theme_color_override(c, Color.WHITE)
-	b.add_theme_color_override("font_outline_color", C_INK)
-	b.add_theme_constant_override("outline_size", int(6 * scale_k))
-	style_die_number(b, sb, f)
-	if scale_k != 1.0:
-		var t := tune_for(f)
-		if sb is StyleBoxTexture:
-			sb.content_margin_left *= scale_k
-			sb.content_margin_right *= scale_k
-			sb.content_margin_top *= scale_k
-			sb.content_margin_bottom *= scale_k
-		b.add_theme_font_size_override("font_size", int(t[2] * scale_k))
-
-func _on_tune(value: float, f: int, k: int, val_l: Label) -> void:
-	var t: Array = tune_for(f).duplicate()
-	t[k] = int(value)
-	die_tune[f] = t
-	val_l.text = str(int(value))
-	for b in _tune_previews.get(f, []):
-		_paint_die(b, f, 2.0 if b.custom_minimum_size.x > 100 else 1.0)
-	_tune_code_edit.text = tune_code()
-	var cf := ConfigFile.new()
-	for kk in die_tune:
-		cf.set_value("dice", "d%d" % kk, die_tune[kk])
-	cf.save(TUNE_PATH)
-
-func _on_tune_copy() -> void:
-	DisplayServer.clipboard_set(tune_code())
-	_tune_code_edit.select_all()
-	toast("Code copied: paste it in the chat with Claudio")
-
-func _on_tune_reset() -> void:
-	die_tune = DIE_TUNE_DEFAULT.duplicate(true)
-	var cf := ConfigFile.new()
-	for kk in die_tune:
-		cf.set_value("dice", "d%d" % kk, die_tune[kk])
-	cf.save(TUNE_PATH)
-	show_tuner()
-
-# ---------- effects (animations + sound) ----------
-
-var fx_layer: Control
-var sfx_players := {}
-var muted := false
-const SFX := ["roll", "hold", "lock", "hit", "miss", "coin", "curse", "ward", "buy", "win", "turn", "memo"]
-
-func _build_fx() -> void:
-	fx_layer = Control.new()
-	fx_layer.name = "fx_layer"
-	fx_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
-	fx_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(fx_layer)
-	for n in SFX:
-		var path := A + "sfx/%s.wav" % n
-		if ResourceLoader.exists(path):
-			var pl := AudioStreamPlayer.new()
-			pl.stream = load(path)
-			pl.volume_db = -6.0
-			add_child(pl)
-			sfx_players[n] = pl
+var fx: Fx
 
 func sfx(n: String) -> void:
-	if not muted and sfx_players.has(n):
-		sfx_players[n].play()
+	fx.sfx(n)
 
-func _on_mute() -> void:
-	muted = not muted
-	save_settings()
-	show_game()
+func play_fx(list: Array) -> void:
+	fx.play_fx(list)
+
+func announce_turn() -> void:
+	fx.announce_turn()
 
 func _on_ready() -> void:
 	show_game()
@@ -1341,235 +1189,12 @@ func _on_ready() -> void:
 func _node(nm: String) -> Control:
 	return find_child(nm, true, false) as Control
 
-func _center(c: Control) -> Vector2:
-	if c == null or not is_instance_valid(c):
-		return size / 2
-	return c.get_global_rect().get_center() - fx_layer.get_global_rect().position
+# ---------- dice number tuner (ui/tuner_view.gd) ----------
 
-func float_text(text: String, at: Vector2, color: Color, fsize: int = 28) -> void:
-	var l := Label.new()
-	l.text = Lang.t(text)
-	l.add_theme_font_size_override("font_size", fsize)
-	l.add_theme_color_override("font_color", color)
-	l.add_theme_color_override("font_outline_color", C_INK)
-	l.add_theme_constant_override("outline_size", 8)
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	l.size = Vector2(420, fsize * 1.6)
-	l.position = at - l.size / 2
-	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	fx_layer.add_child(l)
-	var tw := l.create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(l, "position:y", l.position.y - 80, 1.1).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
-	tw.tween_property(l, "modulate:a", 0.0, 0.6).set_delay(0.6)
-	tw.chain().tween_callback(l.queue_free)
+var tuner: TunerView
 
-func burst(rel: String, at: Vector2, px: int, color: Color = Color.WHITE, dur: float = 0.6) -> void:
-	var t := tex(rel)
-	if t == null:
-		return
-	var r := TextureRect.new()
-	r.texture = t
-	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	r.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	r.size = Vector2(px, px)
-	r.position = at - r.size / 2
-	r.pivot_offset = r.size / 2
-	r.modulate = color
-	r.scale = Vector2(0.3, 0.3)
-	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	fx_layer.add_child(r)
-	var tw := r.create_tween()
-	tw.set_parallel(true)
-	tw.tween_property(r, "scale", Vector2(1.15, 1.15), dur).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw.tween_property(r, "rotation", randf_range(-0.4, 0.4), dur)
-	tw.tween_property(r, "modulate:a", 0.0, dur * 0.6).set_delay(dur * 0.5)
-	tw.chain().tween_callback(r.queue_free)
-
-func sparkles(at: Vector2, count: int, spread: float) -> void:
-	for k in count:
-		burst("effects/sparkle.svg", at + Vector2(randf_range(-spread, spread), randf_range(-spread, spread)), randi_range(26, 54), Color.WHITE, randf_range(0.45, 0.9))
-
-func pop(c: Control, s: float = 1.25, dur: float = 0.3) -> void:
-	if c == null or not is_instance_valid(c):
-		return
-	c.pivot_offset = c.size / 2
-	c.scale = Vector2(s, s)
-	c.create_tween().tween_property(c, "scale", Vector2.ONE, dur).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-
-func flash(c: Control, color: Color, dur: float = 0.6) -> void:
-	if c == null or not is_instance_valid(c):
-		return
-	c.modulate = color
-	c.create_tween().tween_property(c, "modulate", Color.WHITE, dur)
-
-func shake(c: Control) -> void:
-	if c == null or not is_instance_valid(c):
-		return
-	var x0 := c.position.x
-	var tw := c.create_tween()
-	for k in 6:
-		tw.tween_property(c, "position:x", x0 + (12.0 if k % 2 == 0 else -12.0) * (1.0 - k / 6.0), 0.045)
-	tw.tween_property(c, "position:x", x0, 0.045)
-
-func screen_flash(color: Color, dur: float = 0.7) -> void:
-	var cr := ColorRect.new()
-	cr.color = color
-	cr.set_anchors_preset(Control.PRESET_FULL_RECT)
-	cr.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	fx_layer.add_child(cr)
-	var tw := cr.create_tween()
-	tw.tween_property(cr, "color:a", 0.0, dur)
-	tw.tween_callback(cr.queue_free)
-
-func roll_dice_anim(idx: Array) -> void:
-	for i in idx:
-		var d := _node("die_%d" % int(i)) as Button
-		if d == null:
-			continue
-		var final := d.text
-		d.pivot_offset = d.size / 2
-		d.rotation = randf_range(-0.9, 0.9)
-		d.scale = Vector2(0.55, 0.55)
-		var tw := d.create_tween()
-		tw.set_parallel(true)
-		tw.tween_property(d, "rotation", 0.0, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_property(d, "scale", Vector2.ONE, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		var flick := d.create_tween()
-		for k in 4:
-			var faces: int = game.current().df[int(i)] if game != null and int(i) < game.current().df.size() else 6
-			flick.tween_callback(_set_text.bind(d, Rules.face_label(randi_range(1, faces), faces)))
-			flick.tween_interval(0.07)
-		flick.tween_callback(_set_text.bind(d, final))
-
-func _set_text(b: Button, txt: String) -> void:
-	if is_instance_valid(b):
-		b.text = txt
-
-## Ribbon announcing whose turn it is.
-func announce_turn() -> void:
-	if game == null or game.over or fx_layer == null:
-		return
-	var p := game.current()
-	sfx("turn")
-	var text := Lang.f("{0}'s turn", [p.name])
-	if is_online() and online.my_turn() and p.bot == "":
-		text = Lang.f("Your turn, {0}!", [p.name])
-	var box := Control.new()
-	box.size = Vector2(560, 104)
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var rt := tex("effects/banner_ribbon.svg")
-	if rt != null:
-		var r := _layer(rt, 104)
-		r.stretch_mode = TextureRect.STRETCH_SCALE
-		r.size = box.size
-		box.add_child(r)
-	else:
-		var pc := Panel.new()
-		pc.size = box.size
-		pc.add_theme_stylebox_override("panel", _box(C_RED, 12, C_GOLD, 3))
-		box.add_child(pc)
-	var l := Label.new()
-	l.text = text
-	l.size = box.size
-	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	l.add_theme_font_size_override("font_size", 34)
-	l.add_theme_color_override("font_color", C_PARCH)
-	l.add_theme_color_override("font_outline_color", C_INK)
-	l.add_theme_constant_override("outline_size", 8)
-	box.add_child(l)
-	fx_layer.add_child(box)
-	var mid := Vector2((size.x - box.size.x) / 2, size.y * 0.32)
-	box.position = Vector2(-box.size.x, mid.y)
-	var tw := box.create_tween()
-	tw.tween_property(box, "position", mid, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw.tween_interval(0.8)
-	tw.tween_property(box, "position:x", size.x + 20, 0.3).set_ease(Tween.EASE_IN)
-	tw.tween_callback(box.queue_free)
-
-## Plays the events of the last action(s) on the freshly rebuilt screen.
-func play_fx(list: Array) -> void:
-	if list.is_empty() or fx_layer == null or not is_inside_tree():
-		return
-	await get_tree().process_frame
-	await get_tree().process_frame
-	if not is_inside_tree():
-		return
-	var mid := size / 2
-	for e in list:
-		var t := str(e.get("t", ""))
-		match t:
-			"roll":
-				sfx("roll")
-				roll_dice_anim(e.get("dice", []))
-			"hold":
-				sfx("hold")
-				pop(_node("die_%d" % int(e["i"])), 1.18)
-			"lock":
-				sfx("lock")
-				pop(_node("dice_row"), 1.05)
-				burst("effects/lock.svg", _center(_node("dice_row")), 90)
-			"gold":
-				sfx("coin")
-				var at := _center(_node("gold_info"))
-				float_text(Lang.f("+{0} gold ({1})", [int(e["n"]), Lang.t(str(e.get("why", "")))]), at, C_GOLD, 26)
-				burst("effects/coin_pop.svg", at + Vector2(-140, 0), 56)
-			"hit":
-				sfx("hit")
-				var c := _node("cell_%d" % int(e["c"]))
-				pop(c, 1.4)
-				var at2 := _center(c)
-				burst("effects/hit_glow.svg", at2, 150, Color(1, 1, 1, 0.9))
-				sparkles(at2, 4, 34)
-				float_text(Lang.f("+{0} gold", [int(e.get("gold", 1))]), at2 - Vector2(0, 30), C_GOLD, 28)
-			"miss":
-				sfx("miss")
-				var c2 := _node("cell_%d" % int(e["c"]))
-				flash(c2, Color(1, 0.3, 0.3))
-				burst("effects/miss_crack.svg", _center(c2), 120)
-				shake(_node("board"))
-				float_text("Mistake!", _center(c2) - Vector2(0, 30), C_RED, 30)
-			"safe":
-				sfx("ward")
-				var c3 := _node("cell_%d" % int(e["c"]))
-				flash(c3, Color(0.6, 0.8, 1.0))
-				float_text("Safe!", _center(c3) - Vector2(0, 30), Color("#4A7FB5"), 30)
-			"curse", "blight":
-				sfx("curse")
-				screen_flash(Color(C_CURSE, 0.45))
-				burst("effects/curse_burst.svg", mid, 380, Color.WHITE, 1.0)
-				var nm := "Blight" if t == "blight" else str(Rules.CURSES.get(e.get("k", ""), "Curse"))
-				float_text(Lang.t(nm) + "!", mid, C_CURSE, 56)
-				for i in e.get("dice", []):
-					flash(_node("die_%d" % int(i)), Color(0.75, 0.4, 1.0), 1.0)
-			"ward":
-				sfx("ward")
-				burst("icons/ward.svg", mid, 300, Color.WHITE, 0.9)
-				float_text(Lang.f("Ward blocked {0}!", [Lang.t(Rules.CURSES.get(e.get("k", ""), "a curse"))]), mid, Color("#4A7FB5"), 40)
-			"cast":
-				sfx("curse")
-				burst("effects/curse_burst.svg", mid, 220, Color.WHITE, 0.7)
-				float_text(Lang.f("{0} sent to {1}!", [Lang.t(Rules.CURSES.get(e.get("k", ""), "Curse")), game.players[int(e["to"])].name]), mid, C_CURSE, 36)
-			"buy", "upgrade":
-				sfx("buy")
-				if t == "upgrade":
-					pop(_node("die_%d" % int(e["i"])), 1.3)
-					sparkles(_center(_node("die_%d" % int(e["i"]))), 3, 30)
-			"memo":
-				sfx("memo")
-				pop(_node("cell_%d" % int(e["c"])), 1.2)
-			"combo":
-				sfx("win")
-				sparkles(mid, 10, 160)
-				float_text(Lang.f("Combo! +{0} hints", [int(e["n"])]) if int(e["n"]) > 1 else Lang.t("Combo! +1 hint"), mid, C_GOLD, 44)
-			"win":
-				sfx("win")
-				sparkles(mid, 26, 260)
-				float_text("Dungeon cleared!", mid, C_GOLD, 56)
-			"out":
-				sfx("miss")
-				screen_flash(Color(C_RED, 0.35))
+func show_tuner() -> void:
+	tuner.show()
 
 # ---------- online ----------
 
@@ -1577,8 +1202,8 @@ func ensure_online() -> Online:
 	if online == null:
 		var backend = online_backend
 		if backend == null:
-			backend = Firebase.new(FIREBASE_URL)
-		online = Online.new(backend, "u%d%06d" % [int(Time.get_unix_time_from_system()), randi() % 1000000])
+			backend = Firebase.new(FIREBASE_URL, auth)
+		online = Online.new(backend, auth.uid)
 		if backend is Node:
 			online.add_child(backend)
 		add_child(online)
@@ -1589,10 +1214,22 @@ func _me() -> Array:
 	var nm: String = str(lobby["names"][0]).strip_edges()
 	return [nm if nm != "" else "Player", Rules.PETS[lobby["pets"][0]], Rules.CLASSES[lobby["classes"][0]]]
 
+## With sign-in on, the device's id becomes its Firebase id before it creates or joins a room.
+func _signed_in() -> bool:
+	if not auth.enabled():
+		return true
+	if not await auth.sign_in():
+		toast("Can't reach the server")
+		return false
+	ensure_online().uid = auth.uid
+	return true
+
 func _on_create_online() -> void:
 	toast("Opening a room...")
+	if not await _signed_in():
+		return
 	var me := _me()
-	var err: String = await ensure_online().create(MODES[lobby["mode"]]["size"], me[0], me[1], me[2], MODES[lobby["mode"]]["givens"], MODES[lobby["mode"]]["q"])
+	var err: String = await ensure_online().create(MODES[lobby["mode"]]["size"], me[0], me[1], me[2], MODES[lobby["mode"]]["givens"], MODES[lobby["mode"]]["q"], int(MODES[lobby["mode"]].get("boards", 1)))
 	if err != "":
 		toast(err)
 		return
@@ -1603,6 +1240,8 @@ func _on_join_online() -> void:
 		toast("Room codes have 5 letters")
 		return
 	toast("Joining...")
+	if not await _signed_in():
+		return
 	var me := _me()
 	var err: String = await ensure_online().join(join_code, me[0], me[1], me[2])
 	if err != "":
@@ -1624,69 +1263,7 @@ func _on_online_changed() -> void:
 		show_online_lobby()
 
 func show_online_lobby() -> void:
-	screen = "online_lobby"
-	clear()
-	body.add_child(lbl("Room code", 24, C_STONE))
-	body.add_child(lbl(online.code, 72, C_WOOD))
-	body.add_child(lbl("Share this code. Friends open the same link, pick a name, race and class, and tap Join.", 18))
-	var v := panel("Players")
-	var seats := online.seats_sorted()
-	var keys := online.seat_keys_sorted()
-	for k in keys.size():
-		var s: Dictionary = seats[k]
-		var r := row()
-		r.add_child(portrait(s.get("pet", ""), s.get("cls", ""), 56))
-		var tag := ""
-		var is_bot: bool = s.get("bot", "") != ""
-		if is_bot:
-			tag = Lang.t("  (bot)") if online.host else Lang.f("  (bot, {0})", [Lang.t(s["bot"])])
-		elif s.get("uid", "") == online.room.get("cfg", {}).get("host", ""):
-			tag = "  (host)"
-		r.add_child(lbl(str(s.get("name", "?")) + tag, 22))
-		if is_bot and online.host:
-			var lv := OptionButton.new()
-			for name_lv in ["easy", "normal", "hard"]:
-				lv.add_item(Lang.t(name_lv))
-			lv.select(["easy", "normal", "hard"].find(s["bot"]))
-			lv.item_selected.connect(_on_bot_level.bind(keys[k]))
-			r.add_child(lv)
-			r.add_child(btn("Remove", _on_remove_bot.bind(keys[k])))
-		v.add_child(r)
-	if online.host:
-		if seats.size() < Online.MAX_SEATS:
-			var br := row()
-			for lv in ["easy", "normal", "hard"]:
-				br.add_child(btn(Lang.f("+ Bot ({0})", [Lang.t(lv)]), _on_add_bot.bind(lv)))
-			v.add_child(br)
-		v.add_child(btn("Start the game", _on_start_online, seats.size() < 2))
-	else:
-		v.add_child(lbl("Waiting for the host to start...", 20, C_STONE))
-	body.add_child(btn("Leave room", _leave_online))
-
-func _on_add_bot(level: String) -> void:
-	var err: String = await online.add_bot(level)
-	toast(err)
-	if screen == "online_lobby":
-		show_online_lobby()
-
-func _on_bot_level(ix: int, key: String) -> void:
-	var err: String = await online.set_bot_level(key, ["easy", "normal", "hard"][ix])
-	toast(err)
-	if screen == "online_lobby":
-		show_online_lobby()
-
-func _on_remove_bot(key: String) -> void:
-	var err: String = await online.remove_seat(key)
-	toast(err)
-	if screen == "online_lobby":
-		show_online_lobby()
-
-func _on_start_online() -> void:
-	var err: String = await online.start()
-	if err != "":
-		toast(err)
-		return
-	_on_online_changed()
+	online_view.show()
 
 func _on_replace_idle() -> void:
 	after(online.replace_idle())

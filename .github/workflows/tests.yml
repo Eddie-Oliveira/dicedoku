@@ -4,17 +4,17 @@ on:
   pull_request:
   workflow_dispatch:
 env:
-  GODOT_VERSION: "4.5-stable"
+  GODOT_VERSION: "4.8-stable"
   FIREBASE_URL: "https://dicedoku-ac99f-default-rtdb.firebaseio.com"
 jobs:
   godot-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Cache Godot
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/godot
           key: godot-${{ env.GODOT_VERSION }}
@@ -28,6 +28,11 @@ jobs:
         run: |
           python3 tools/extract_strings.py
           git diff --exit-code godot/i18n/source_en.json || (echo "::error title=i18n::New texts found: run tools/extract_strings.py and translate them" && exit 1)
+      - name: Docs match the game version
+        run: |
+          V=$(grep -oP 'config/version="\K[^"]+' godot/project.godot)
+          head -1 docs/design/GDD.md | grep -q "v$V" || (echo "::error title=Docs::GDD.md says '$(head -1 docs/design/GDD.md)' but the game is v$V: ask the docs agent to refresh it" && exit 1)
+          grep -q "v$V" docs/RELEASES.md || (echo "::error title=Docs::RELEASES.md has no v$V entry" && exit 1)
       - name: Import project
         run: ~/godot/godot --headless --path godot --import || true
       - name: Run tests
@@ -53,10 +58,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Cache Godot
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/godot
           key: godot-${{ env.GODOT_VERSION }}
@@ -100,17 +105,17 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           path: main
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: stable
           path: stable
       - name: Cache Godot
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/godot
           key: godot-${{ env.GODOT_VERSION }}
@@ -122,7 +127,7 @@ jobs:
           unzip -q g.zip && rm g.zip && mv Godot_v* godot && chmod +x godot
       - name: Cache web template
         id: tcache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/share/godot/export_templates
           key: web-template-${{ env.GODOT_VERSION }}
@@ -144,8 +149,8 @@ jobs:
           ~/godot/godot --headless --path main/godot --import || true
           ~/godot/godot --headless --path main/godot --export-release "Web" "$GITHUB_WORKSPACE/site/dev/index.html"
           ls -la site site/dev
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

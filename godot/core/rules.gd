@@ -58,14 +58,29 @@ const VERSUS := [
 ]
 
 ## Merchant stock for a turn: Whetstone, one versus item, then 1-3 random items. Same for every player on that turn.
-static func offers(seed_value: int, turn: int) -> Array:
+## On 4x4 the shop drops whetstones and dice bigger than a d4 (they only add dead faces); ability dice become d4s.
+## The random draws are the same for every grid, so 9x9 stock is unchanged.
+static func offers(seed_value: int, turn: int, n: int = 9) -> Array:
 	var r := DRng.new(seed_value * 31 + turn)
 	var out := [WHETSTONE]
 	out.append(DRng.shuf(VERSUS, r)[0])
 	var s := DRng.shuf(SHOP, r)
 	var k := 1 + int(r.next_float() * 3.0)
-	out.append_array(s.slice(0, k))
-	return out
+	if n > 4:
+		out.append_array(s.slice(0, k))
+		return out
+	var small := []
+	for o in s:
+		if o.has("f") and o["k"] == "std" and o["f"] > 4:
+			continue
+		if o.has("f") and o["f"] > 4:
+			var o4: Dictionary = o.duplicate()
+			o4["f"] = 4
+			o4["n"] = str(o["n"]).replace("d6", "d4")
+			small.append(o4)
+		else:
+			small.append(o)
+	return [out[1]] + small.slice(0, k)
 
 ## Hints earned by a final roll: first five rolled dice; five of a kind = 2, run of 4 = 1, on 9x9 a triple = 1.
 static func combo(dv: Array, n: int) -> int:
