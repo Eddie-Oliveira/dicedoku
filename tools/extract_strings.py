@@ -39,5 +39,6 @@ out.update(v for v in re.findall(LIT, how) if v)
 out.update(["easy", "normal", "hard", " wild", " done", " held", " picked", "unused rolls", "end of turn", "Curse", "a curse", "HERO_TITLE", "Hero", "Mirror d4", "Safe d4", "Golden d4", "Loaded d4"])
 out = sorted(x for x in out if x not in ("Rules.GOLD_RULES",))
 path = os.path.join(ROOT, "i18n", "source_en.json")
-json.dump(out, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+with open(path, "w", encoding="utf-8") as fh:
+    fh.write(json.dumps(out, ensure_ascii=False, indent=1) + "\n")
 print(len(out), "strings ->", os.path.normpath(path))
